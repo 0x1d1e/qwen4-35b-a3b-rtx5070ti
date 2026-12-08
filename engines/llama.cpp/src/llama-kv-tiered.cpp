@@ -240,6 +240,29 @@ llama_kv_tiered::llama_kv_tiered(
         }
     }
 
+    // RAII guard: if any post-NVMe allocation throws in ctor, clean up FD, mmap, and spill file
+    struct nvme_ctor_guard {
+        llama_kv_tiered * self;
+        bool armed = true;
+        ~nvme_ctor_guard() {
+            if (!armed) return;
+#if defined(__linux__) || defined(__unix__) || defined(__APPLE__)
+            if (self->nvme_map != nullptr && self->nvme_map != MAP_FAILED) {
+                munmap(self->nvme_map, self->nvme_map_bytes);
+                self->nvme_map = nullptr;
+            }
+            if (self->nvme_fd >= 0) {
+                close(self->nvme_fd);
+                self->nvme_fd = -1;
+            }
+            if (!self->spill_path.empty()) {
+                unlink(self->spill_path.c_str());
+                self->spill_path.clear();
+            }
+#endif
+        }
+    } nvme_guard { this, true };
+
     // Allocate 16 MiB pinned bounce ring via host_buft
     bounce_buf.reset(ggml_backend_buft_alloc_buffer(host_buft, BOUNCE_RING_BYTES));
     if (!bounce_buf && host_buft != ggml_backend_cpu_buffer_type()) {
@@ -319,6 +342,7 @@ llama_kv_tiered::llama_kv_tiered(
         bounce_size / (1024.0 * 1024.0),
         rows_host_bytes / (1024.0 * 1024.0),
         ggml_backend_buft_name(host_buft));
+    nvme_guard.armed = false;
 }
 
 llama_kv_tiered::~llama_kv_tiered() {
@@ -326,10 +350,15 @@ llama_kv_tiered::~llama_kv_tiered() {
     if (nvme_map != nullptr && nvme_map != MAP_FAILED) {
         munmap(nvme_map, nvme_map_bytes);
         nvme_map = nullptr;
+        nvme_map_bytes = 0;
     }
     if (nvme_fd >= 0) {
         close(nvme_fd);
         nvme_fd = -1;
+    }
+    if (!spill_path.empty()) {
+        unlink(spill_path.c_str());
+        spill_path.clear();
     }
 #endif
 }

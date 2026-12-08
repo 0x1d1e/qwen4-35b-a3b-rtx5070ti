@@ -393,23 +393,11 @@ static ggml_cuda_gdn_mma_args ggml_cuda_gdn_mma_args_from_tensor(const ggml_tens
     };
 }
 
-static int32_t * gdn_get_done_buf(int dev, size_t need, cudaStream_t stream) {
-    static int32_t * ptr[GGML_CUDA_MAX_DEVICES] = {};
-    static size_t    cap[GGML_CUDA_MAX_DEVICES] = {};
-    if (need > cap[dev]) {
-        if (ptr[dev]) {
-            CUDA_CHECK(cudaFree(ptr[dev]));
-        }
-        const size_t alloc = need > 4096 ? need : 4096;
-        CUDA_CHECK(cudaMalloc(&ptr[dev], alloc * sizeof(int32_t)));
-        CUDA_CHECK(cudaMemsetAsync(ptr[dev], 0, alloc * sizeof(int32_t), stream));
-        cap[dev] = alloc;
-    }
-    return ptr[dev];
-}
+// gdn_done_buf uses ggml_cuda_pool_alloc<int32_t> (graph-capture safe, zero-leak, no unsynced cudaFree)
 
 static void ggml_cuda_op_gated_delta_net_impl(
         ggml_backend_cuda_context & ctx, ggml_tensor * dst, const ggml_cuda_gated_delta_net_fused_cache * cache) {
+    ggml_cuda_pool_alloc<int32_t> gdn_done_buf(ctx.pool());
     ggml_tensor * src_q     = dst->src[0];
     ggml_tensor * src_k     = dst->src[1];
     ggml_tensor * src_v     = dst->src[2];
@@ -517,9 +505,10 @@ static void ggml_cuda_op_gated_delta_net_impl(
                 GGML_ASSERT(H % neqk1 == 0);
                 const size_t n_h = (size_t) n_seqs * H;
                 const size_t n_k = (size_t) n_seqs * neqk1;
-                int32_t * buf    = gdn_get_done_buf(ctx.device, n_h + n_k, stream);
-                rep.done_h       = buf;
-                rep.done_k       = buf + n_h;
+                gdn_done_buf.alloc(n_h + n_k);
+                CUDA_CHECK(cudaMemsetAsync(gdn_done_buf.get(), 0, (n_h + n_k) * sizeof(int32_t), stream));
+                rep.done_h       = gdn_done_buf.get();
+                rep.done_k       = gdn_done_buf.get() + n_h;
             }
         }
     }
