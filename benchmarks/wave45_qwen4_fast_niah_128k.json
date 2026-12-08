@@ -1,0 +1,69 @@
+{
+  "wave": "45",
+  "date": "2026-12-08",
+  "engine": "qwen4_fast_iq (Wave 42 SM 12.0)",
+  "model": "GSQ-RCO-Sub10G-MTP (BF16 UVA uint4 embed) + DFlash2 Q8_0",
+  "context": 131072,
+  "kv": "int4",
+  "proc_vram_mib": 10961,
+  "proc_vram_gib": 10.7,
+  "summary": "5/5 PASS",
+  "cases": {
+    "8k": {
+      "prompt_tokens": 8192,
+      "needle": "SAPPHIRE-7419",
+      "depth_frac": 0.5,
+      "pass": true,
+      "output": "SAPPHIRE-7419",
+      "pf_tps": 5033.6,
+      "dec_tps": 135.0,
+      "avg_acc": 2.0,
+      "wall_sec": 1.7
+    },
+    "32k": {
+      "prompt_tokens": 32768,
+      "needle": "COBALT-8832",
+      "depth_frac": 0.5,
+      "pass": true,
+      "output": "COBALT-8832",
+      "pf_tps": 5055.0,
+      "dec_tps": 200.9,
+      "avg_acc": 3.333,
+      "wall_sec": 6.53
+    },
+    "64k": {
+      "prompt_tokens": 65536,
+      "needle": "OBSIDIAN-5194",
+      "depth_frac": 0.5,
+      "pass": true,
+      "output": "OBSIDIAN-5194",
+      "pf_tps": 5029.1,
+      "dec_tps": 225.3,
+      "avg_acc": 3.667,
+      "wall_sec": 13.09
+    },
+    "96k": {
+      "prompt_tokens": 98304,
+      "needle": "QUARTZ-3907",
+      "depth_frac": 0.5,
+      "pass": true,
+      "output": "QUARTZ-3907",
+      "pf_tps": 4995.4,
+      "dec_tps": 198.5,
+      "avg_acc": 3.333,
+      "wall_sec": 19.74
+    },
+    "120k": {
+      "prompt_tokens": 122880,
+      "needle": "BERYL-6482",
+      "depth_frac": 0.5,
+      "pass": true,
+      "output": "The user is asking me to identify the passkey mentioned in the audit record. Let me look at the text carefully.\n\nThe [IMPORTANT AUDIT RECORD] section states: \"The verification passkey for this session",
+      "pf_tps": 4995.8,
+      "dec_tps": 224.4,
+      "avg_acc": 3.06,
+      "wall_sec": 25.76,
+      "max_new": 256
+    }
+  }
+}

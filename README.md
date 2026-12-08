@@ -14,7 +14,7 @@ Throughput moves from **`69.5 tok/s`** (`llama.cpp` `Q4_K_M` baseline) to **`424
 
 ## Results
 
-Measured on RTX 5070 Ti 16 GB (`sm_120a`), i7-14700F, 48 GB RAM, WSL2 Linux 6.18. All runs use `temp=0`, `enable_thinking=false`, and committed output tokens only. Process VRAM is the live `nvidia-smi` `before`/`after` delta (`1 GiB = 1024 MiB`). Occupied-context NIAH recall is verified through **64K** (`8K`, `32K`, `64K`).
+Measured on RTX 5070 Ti 16 GB (`sm_120a`), i7-14700F, 48 GB RAM, WSL2 Linux 6.18. All runs use `temp=0`, `enable_thinking=false`, and committed output tokens only. Process VRAM is the live `nvidia-smi` `before`/`after` delta (`1 GiB = 1024 MiB`). Occupied-context NIAH recall is verified through **120K** (`8K`, `32K`, `64K`, `96K`, `120K` — `5/5 PASS` on `qwen4fast` `int4` KV; `8K`–`64K` on `llama.cpp` `sub10g`).
 
 | Preset / Engine | Context | `RUST_1K` (Wall) | `CODE_EDIT_1K` (Wall) | `SUSTAINED_2K` (Wall) | Process VRAM | Notes |
 |---|---:|---:|---:|---:|---:|---|

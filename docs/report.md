@@ -6,7 +6,7 @@
 
 ## Abstract
 
-Serving a 35B-parameter sparse hybrid model (`Qwen4-35B-A3B`: 256 routed experts, 30 Gated DeltaNet layers, 10 QSA attention layers, 248K vocabulary, Per-Layer Embeddings) inside 16 GB of VRAM without host-RAM spilling exposes a sequence of distinct bottlenecks: weight footprint, draft-target representation mismatch, host-side CUDA graph launch overhead, sub-warp MoE kernel under-utilization, and runtime scheduling latency. Addressing each bottleneck in order raises greedy (`temp=0`) decode throughput on `CODE_EDIT_1K` from **69.5 tok/s** (`llama.cpp` `Q4_K_M` baseline) to **360.9 tok/s** in `llama.cpp` (`555.5 tok/s` on `AGENTIC_EDIT`, `350.93 tok/s` `SUSTAINED_2K` at `128K` / `347.38 tok/s` at `256K`) and **424.5 tok/s** (`415.9` wall, `380.4` `RUST_1K`, `359.9` `SUSTAINED_2K`) in a patched zero-`ggml` CUDA mega-graph engine (`qwen4_fast_iq`, `128K` context, `10.70 GiB`), with **402.3 tok/s** under a strict `<= 10.0 GiB` process VRAM cap (`9.93 GiB`). Every reported configuration passes bit-exact `0-diff` greedy parity against non-speculative decoding; occupied-context recall evidence is verified through **64K**.
+Serving a 35B-parameter sparse hybrid model (`Qwen4-35B-A3B`: 256 routed experts, 30 Gated DeltaNet layers, 10 QSA attention layers, 248K vocabulary, Per-Layer Embeddings) inside 16 GB of VRAM without host-RAM spilling exposes a sequence of distinct bottlenecks: weight footprint, draft-target representation mismatch, host-side CUDA graph launch overhead, sub-warp MoE kernel under-utilization, and runtime scheduling latency. Addressing each bottleneck in order raises greedy (`temp=0`) decode throughput on `CODE_EDIT_1K` from **69.5 tok/s** (`llama.cpp` `Q4_K_M` baseline) to **360.9 tok/s** in `llama.cpp` (`555.5 tok/s` on `AGENTIC_EDIT`, `350.93 tok/s` `SUSTAINED_2K` at `128K` / `347.38 tok/s` at `256K`) and **424.5 tok/s** (`415.9` wall, `380.4` `RUST_1K`, `359.9` `SUSTAINED_2K`) in a patched zero-`ggml` CUDA mega-graph engine (`qwen4_fast_iq`, `128K` context, `10.70 GiB`), with **402.3 tok/s** under a strict `<= 10.0 GiB` process VRAM cap (`9.93 GiB`). Every reported configuration passes bit-exact `0-diff` greedy parity against non-speculative decoding; occupied-context recall is verified through **120K** (`5/5` NIAH pass on `qwen4_fast_iq` `int4` KV).
 
 ---
 
@@ -47,7 +47,7 @@ Starting instead from BF16-calibrated `GSQ-RCO-IQ2_S` (`12.46 GiB` GPU weights) 
 - **Preserved untouched:** all dense attention, Gated DeltaNet, shared expert, hyper-connection tensors, `blk.40` Native MTP (`Q4_K`), and 32 already-compact MoE tensors.
 - **Quantized downward only:** oversized `IQ3_S` and `IQ2_S` routed expert tensors.
 
-GPU weight footprint dropped from **`12.46 GiB` to `9.34 GiB` (`-3.12 GiB`)**, leaving room for 128K–256K `q4_0`/`int4` KV cache and DFlash2 drafter weights inside `10.13–10.70 GiB` (or `9.87–9.93 GiB` with `token_embd` on CPU/UVA) while passing 100% of verified occupied-context NIAH checks up to **64K** (`8K`, `32K`, `64K`; occupied recall past 64K has not yet been tested).
+GPU weight footprint dropped from **`12.46 GiB` to `9.34 GiB` (`-3.12 GiB`)**, leaving room for 128K–256K `q4_0`/`int4` KV cache and DFlash2 drafter weights inside `10.13–10.70 GiB` (or `9.87–9.93 GiB` with `token_embd` on CPU/UVA) while passing 100% of occupied-context NIAH checks up to **120K** (`8K`, `32K`, `64K`, `96K`, `120K` on `qwen4_fast_iq` `int4` KV; `8K`–`64K` on `llama.cpp`).
 
 ### 2.2 Draft-Target Representation Alignment (`hc_mix`)
 
@@ -135,14 +135,16 @@ All parity runs execute at `temp=0` against non-speculative (`nospec`) target de
 - **Context-boundary shift:** `-c 1024`, `prompt_n=518`, `n_pred=506`, `truncated=1`, `acc=387/784`: `exact_match=True`.
 - **Kernel & copy equivalence:** `async_h2d` vs `sync_h2d`, `hw=1 rpb=4` vs `hw=0 rpb=2`, and `hybrid_b8` vs `base_b8`: `exact_match=True`.
 - **`qwen4_fast_iq` parity (Waves 38–42):** `256/256` exact match (`0-DIFF PASS`) on `dflash2` and `hybrid-copy` vs `nospec` (`wave42_qwen4_fast_sm120_moe_128k.json`).
-- **Occupied-context NIAH (`GSQ-RCO-Sub10G-MTP`, `wave14_verify_sub10g.json`):** Verified through **64K** only: `8K` (`SAPPHIRE-7419`), `32K` (`COBALT-8832`), and `64K` (`OBSIDIAN-5194`) all pass (`3/3`). Occupied-context recall at `128K` and `256K` remains unverified.
+- **Occupied-context NIAH (`GSQ-RCO-Sub10G-MTP`):**
+  - `qwen4_fast_iq` `int4` KV (`wave45_qwen4_fast_niah_128k.json`, `10.70 GiB`): **`5/5 PASS`** across `8K` (`SAPPHIRE-7419`), `32K` (`COBALT-8832`), `64K` (`OBSIDIAN-5194`), `96K` (`QUARTZ-3907`), and `120K` (`BERYL-6482`, `4,995.8 tok/s` prefill, `224.4 tok/s` decode).
+  - `llama.cpp` `q4_0` KV (`wave14_verify_sub10g.json`): `8K`, `32K`, and `64K` pass (`3/3`); `256K` occupied recall in `llama.cpp` remains untested.
 
 ---
 
 ## 6. Open Questions Toward 500 TPS
 
 1. **Breaking past `424.5` toward `500 tok/s`:** With both `q8_1_reg` hoisting (Wave 43) and `Streaming` L2 bypass (Wave 44) falsified/net-flat, the remaining cycle-time headroom inside `qwen4_fast_iq`'s `11.20 ms` effective cycle (`CODE_EDIT_1K`) lies in (a) eliminating dead CTAs in `k_moe_gu_silu_q8_grouped_v2` / `k_moe_down_grouped_mr` via dynamic `n_active` work-list dispatch, (b) overlapping host `commit` / `embed_tokens` gather with the next draft pass, and (c) testing Qwen's Dec 7 updated Native MTP (`e45bb952`) for `--spec-type mtp` / fallback paths (while DFlash2 remains the primary drafter).
-2. **Occupied-context NIAH at 128K / 256K:** Extend occupied-context needle verification beyond the currently verified 64K horizon on both `qwen4_fast_iq` (`int4` KV) and `llama.cpp` (`q4_0` KV).
+2. **Occupied-context NIAH at 256K (`llama.cpp`):** `qwen4_fast_iq` (`int4` KV) now passes through `120K` (`5/5`, Wave 45); `256K` occupied recall in `llama.cpp` (`flagship` / `quality`) remains to be tested.
 
 ---
 
@@ -152,6 +154,7 @@ Raw JSON receipts live in [`benchmarks/`](../benchmarks/).
 
 | Wave / Commit | Configuration | Ctx | `RUST_1K` (Wall) | `CODE_EDIT_1K` (Wall) | `SUSTAINED_2K` (Wall) | Process VRAM | Power | Evidence |
 |---|---|---:|---:|---:|---:|---:|---:|---|
+| Wave 45 | `qwen4_fast_iq` occupied NIAH (`8K`/`32K`/`64K`/`96K`/`120K`, `int4` KV) | 128K | — | — | — | **10.70 GiB** (`10,961 MiB`) | — | **`5/5 PASS`**, ~5.0K prefill, `224.4` dec @ 120K (`wave45_qwen4_fast_niah_128k.json`) |
 | Wave 44 | `qwen4_fast_iq` `d_l2_arena` + L2 `Streaming` bypass (reverted to Wave 42) | 128K | 381.6 (377.3) | 423.7 (414.9) | 359.2 (356.5) | 10.70 GiB (`10,957 MiB`) | 185.0 W | `wave44_qwen4_fast_sm120_l2arena_128k.json` |
 | Wave 43 | `qwen4_fast_iq` `q8_1_reg` hoist test (reverted to Wave 42) | 128K | 377.6 (373.4) | 421.8 (413.1) | 358.7 (356.1) | 10.70 GiB (`10,961 MiB`) | 182.8 W | `wave43_qwen4_fast_sm120_reghoist_128k.json` |
 | **Wave 42** | **`qwen4_fast_iq` SM 12.0** (`Sub10G-MTP`, 8-warp MoE + `RPHW=4/2`, `PinnedStepIO`, `uint4` UVA, `lm_parts=490`, DFlash2 `Q8_0`) | 128K | **380.4** (376.2) | **424.5** (415.9) | **359.9** (357.3) | **10.70 GiB** (`10,961 MiB`) | 185.0 W | `wave42_qwen4_fast_sm120_moe_128k.json` |
