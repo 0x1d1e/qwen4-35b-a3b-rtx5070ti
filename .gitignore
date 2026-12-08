@@ -11,3 +11,11 @@ __pycache__/
 .venv/
 .pytest_cache/
 *.log
+engines/kinetic/
+engines/basalt-bin/
+engines/llama.cpp/ui/
+engines/llama.cpp/requirements/
+engines/llama.cpp/**/requirements*.txt
+engines/llama.cpp/requirements.txt
+engines/llama.cpp/pyproject.toml
+engines/llama.cpp/gguf-py/pyproject.toml
