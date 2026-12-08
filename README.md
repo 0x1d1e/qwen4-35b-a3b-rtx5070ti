@@ -4,7 +4,7 @@
 
 **Single-machine Qwen4-35B-A3B inference stack tuned exclusively for RTX 5070 Ti 16GB (Blackwell SM 12.0).**
 
-[![Peak Decode](https://img.shields.io/badge/CODE__EDIT__1K-360.9_tok%2Fs-58a6ff?style=flat-square)](docs/benchmarks.md)
+[![Peak Decode](https://img.shields.io/badge/CODE__EDIT__1K-406.8_tok%2Fs-58a6ff?style=flat-square)](docs/benchmarks.md)
 [![Agentic Edit](https://img.shields.io/badge/AGENTIC__EDIT-555.5_tok%2Fs-f778ba?style=flat-square)](docs/benchmarks.md)
 [![Sustained 2K](https://img.shields.io/badge/Sustained_2K-350.9_tok%2Fs-3fb950?style=flat-square)](docs/benchmarks.md)
 [![Context](https://img.shields.io/badge/Context-256K_(64K_NIAH_PASS)-d2a8ff?style=flat-square)](docs/benchmarks.md)
@@ -30,6 +30,7 @@ All runs on RTX 5070 Ti 16GB (896 GB/s GDDR7, 70 SMs, `sm_120a`), i7-14700F, 48 
 |---|---:|---:|---:|---:|---:|---|
 | **Centurion `flagship`** (`Sub10G-MTP`, **DFlash2 `Q8_0`**, half-warp `ffn_down` + reg-hoist `y_q8_1` + `HYBRID_COPY=1`) | **128K–256K** | **230.6** (210.0) | **357.3–360.9** (293.2) | **10.56 GiB** | **172 W** | **`13.97 ms/cyc`**, **`AGENTIC_EDIT`: `555.5`** (`12.87 ms/cyc`), **Sustained 2K: `341.6–350.9`** (`330.5` wall); **0 RAM experts**, **100% deterministic parity** |
 | **Basalt `v0.7.1`** (`NVFP4.basalt`, `spec=8`, `q4_0` KV, `+8.0 GiB` RAM) | **256K** | **253.9** (243.5) | **348.2** (323.0) | ~14.3 GiB | 186 W | **Sustained 2K: `358.0`** (`346.4` wall); only `205 MiB` VRAM free |
+| **qwen4_fast + `IQ1_S` fix** (`Sub10G-MTP` + `DFlash2 Q8_0`, `INT4` KV) | **128K** | **364.0** (360.0) | **406.8** (399.0) | **10.70 GiB** | **189 W** | **`DF+Verify`: `9.72 ms`** (`T=8: 7.86 ms`), **Sustained 2K: `296.2`** (`294.4` wall); **0 RAM experts**, **100% 0-diff parity** |
 | **qwen4_fast + `IQ1_S` fix** (`qwen4_fast_iq`, `GSQ-RCO-IQ2_S` + `DFlash2 Q4_0`, `INT4` KV) | **128K** | **281.2** (278.9) | **398.8** (391.3) | **12.84 GiB** | 196 W | **`DF+Verify`: `10.19 ms`** (`T=8: 8.06 ms`), **Sustained 2K: `282.5`** (`280.7` wall); **100% 0-diff parity** (`256/256`, `patches/qwen4_fast_iq1s.patch`) |
 | **Centurion `sub10g`** (`Sub10G-MTP`, **DFlash2 `Q4_0`**, `-ot token_embd=CPU`) | **128K** | 189.0 (174.3) | **330.3** (291.4) | **9.87 GiB** | 168 W | Strictly `<=10.0 GiB` (`10,103 MiB`), **Sustained 2K: `333.4`** (`314.5` wall), **0 RAM experts** |
 | **Centurion `quality`** (`GSQ-RCO-IQ2_S`, **DFlash2 `Q8_0`**, `chunk=0` + async H2D) | **256K** | **224.6** (206.3) | **312.2** (278.6) | **13.51 GiB** | 173 W | **Sustained 2K: `328.6`** (`316.0` wall, **`dl=5.31`**); BF16-calibrated GSQ-RCO |

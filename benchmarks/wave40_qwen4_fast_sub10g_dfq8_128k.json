@@ -1,0 +1,36 @@
+{
+  "model": "GSQ-RCO-Sub10G-MTP (BF16 embed_tokens in 0-VRAM UVA RAM) + DFlash2 Q8_0",
+  "context": 131072,
+  "kv": "int4",
+  "vram_before_mib": 985,
+  "vram_after_mib": 11946,
+  "proc_vram_mib": 10961,
+  "proc_vram_gib": 10.7,
+  "parity_code_edit_256": true,
+  "runs": {
+    "rust_1k_dflash": {
+      "n_tok": 1024,
+      "pf_tps": 1677.7,
+      "dec_tps": 364.0,
+      "wall_tps": 360.0,
+      "avg_acc": 4.187,
+      "power_w": 190.5
+    },
+    "code_edit_1k_dflash": {
+      "n_tok": 1024,
+      "pf_tps": 2394.7,
+      "dec_tps": 406.8,
+      "wall_tps": 399.0,
+      "avg_acc": 4.755,
+      "power_w": 189.17
+    },
+    "sustained_2k_dflash": {
+      "n_tok": 2048,
+      "pf_tps": 1678.2,
+      "dec_tps": 296.2,
+      "wall_tps": 294.4,
+      "avg_acc": 3.627,
+      "power_w": 181.92
+    }
+  }
+}
