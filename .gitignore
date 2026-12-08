@@ -19,3 +19,6 @@ engines/llama.cpp/**/requirements*.txt
 engines/llama.cpp/requirements.txt
 engines/llama.cpp/pyproject.toml
 engines/llama.cpp/gguf-py/pyproject.toml
+engines/llama.cpp/.github/
+engines/llama.cpp/.devops/
+engines/llama.cpp/examples/llama.android/
