@@ -303,6 +303,15 @@ int get_mmvq_mmid_max_batch(ggml_type type, int cc) {
         if (cc == GGML_CUDA_CC_PASCAL || cc == GGML_CUDA_CC_VOLTA || cc >= GGML_CUDA_CC_ADA_LOVELACE) {
             return MMVQ_MAX_BATCH_SIZE;
         }
+        if (cc == GGML_CUDA_CC_BLACKWELL) {
+            static const int sm120_mmid_max = []() {
+                const char * e = std::getenv("GGML_CUDA_SM120_MMID_MAX");
+                return e ? std::atoi(e) : -1;
+            }();
+            if (sm120_mmid_max >= 0) {
+                return sm120_mmid_max;
+            }
+        }
         if (cc >= GGML_CUDA_CC_TURING) {
             return get_mmvq_mmid_max_batch_turing_plus(type);
         }

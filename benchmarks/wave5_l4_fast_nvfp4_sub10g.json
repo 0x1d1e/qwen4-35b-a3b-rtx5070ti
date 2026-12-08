@@ -1,0 +1,107 @@
+[
+  {
+    "name": "l4_fast_nvfp4_nodraft_256k",
+    "rust_1k": {
+      "decode_tps": 131.65,
+      "wall_tps": 125.05,
+      "acc": 0.0,
+      "draft_acc": 0,
+      "draft_n": 0,
+      "gpu_mib_w_c": "11838, 145.34, 49",
+      "sample": "```rust\\n//! Lock-free single-producer / single-consumer ring buffer.\\n//!\\n//! - Cache-line padding separates producer and consumer metadata.\\n//! - Uses `Acquire`"
+    },
+    "code_edit_1k": {
+      "decode_tps": 130.64,
+      "wall_tps": 125.1,
+      "acc": 0.0,
+      "draft_acc": 0,
+      "draft_n": 0,
+      "gpu_mib_w_c": "11846, 146.94, 50",
+      "sample": "# Thread-Safe Segmented LRU Cache with TTL\\n\\nBelow is the complete implementation with segmented caching, TTL expiration, O(1) operations via a custom doubly-lin"
+    }
+  },
+  {
+    "name": "l4_fast_nvfp4_df2q4_mmid_stock",
+    "rust_1k": {
+      "decode_tps": 114.36,
+      "wall_tps": 109.75,
+      "acc": 20.1,
+      "draft_acc": 597,
+      "draft_n": 2969,
+      "gpu_mib_w_c": "12174, 134.05, 52",
+      "sample": "```rust\\n//! Lock-free single-producer / single-consumer ring buffer.\\n//!\\n//! - Cache-line padding separates producer and consumer ownership data.\\n//! - Acquire/"
+    },
+    "code_edit_1k": {
+      "decode_tps": 160.39,
+      "wall_tps": 152.33,
+      "acc": 31.6,
+      "draft_acc": 704,
+      "draft_n": 2226,
+      "gpu_mib_w_c": "12184, 137.24, 53",
+      "sample": "# Thread-Safe Segmented LRU Cache with TTL\\n\\n## Complete Implementation\\n\\n```python\\nimport threading\\nimport time\\nimport random\\nfrom collections import OrderedDict"
+    }
+  },
+  {
+    "name": "l4_fast_nvfp4_df2q4_mmid_4",
+    "rust_1k": {
+      "decode_tps": 144.29,
+      "wall_tps": 135.45,
+      "acc": 20.1,
+      "draft_acc": 597,
+      "draft_n": 2969,
+      "gpu_mib_w_c": "12174, 155.12, 54",
+      "sample": "```rust\\n//! Lock-free single-producer / single-consumer ring buffer.\\n//!\\n//! - Cache-line padding separates producer and consumer ownership data.\\n//! - Acquire/"
+    },
+    "code_edit_1k": {
+      "decode_tps": 188.15,
+      "wall_tps": 176.77,
+      "acc": 31.6,
+      "draft_acc": 704,
+      "draft_n": 2226,
+      "gpu_mib_w_c": "12184, 159.88, 56",
+      "sample": "# Thread-Safe Segmented LRU Cache with TTL\\n\\n## Complete Implementation\\n\\n```python\\nimport threading\\nimport time\\nimport random\\nfrom collections import OrderedDict"
+    }
+  },
+  {
+    "name": "l4_fast_nvfp4_df2q4_mmid_2",
+    "rust_1k": {
+      "decode_tps": 143.5,
+      "wall_tps": 134.67,
+      "acc": 20.1,
+      "draft_acc": 597,
+      "draft_n": 2969,
+      "gpu_mib_w_c": "12174, 154.87, 56",
+      "sample": "```rust\\n//! Lock-free single-producer / single-consumer ring buffer.\\n//!\\n//! - Cache-line padding separates producer and consumer ownership data.\\n//! - Acquire/"
+    },
+    "code_edit_1k": {
+      "decode_tps": 187.58,
+      "wall_tps": 175.17,
+      "acc": 31.6,
+      "draft_acc": 704,
+      "draft_n": 2226,
+      "gpu_mib_w_c": "12184, 156.52, 57",
+      "sample": "# Thread-Safe Segmented LRU Cache with TTL\\n\\n## Complete Implementation\\n\\n```python\\nimport threading\\nimport time\\nimport random\\nfrom collections import OrderedDict"
+    }
+  },
+  {
+    "name": "l4_fast_nvfp4_d2t40k_q4head",
+    "rust_1k": {
+      "decode_tps": 139.69,
+      "wall_tps": 131.27,
+      "acc": 19.2,
+      "draft_acc": 587,
+      "draft_n": 3051,
+      "gpu_mib_w_c": "12234, 153.67, 58",
+      "sample": "```rust\\n//! Lock-free single-producer / single-consumer ring buffer.\\n//!\\n//! - Cache-line padding separates producer and consumer ownership data.\\n//! - Acquire/"
+    },
+    "code_edit_1k": {
+      "decode_tps": 181.34,
+      "wall_tps": 171.11,
+      "acc": 30.2,
+      "draft_acc": 694,
+      "draft_n": 2296,
+      "gpu_mib_w_c": "12243, 151.51, 58",
+      "sample": "# Thread-Safe Segmented LRU Cache with TTL\\n\\n## Complete Implementation\\n\\n```python\\nimport threading\\nimport time\\nimport random\\nfrom collections import OrderedDict"
+    }
+  }
+]
