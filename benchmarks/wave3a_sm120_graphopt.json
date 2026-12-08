@@ -1,0 +1,140 @@
+[
+  {
+    "name": "mmvq1_graphopt0_vocab0",
+    "rust_1k": {
+      "n_pred": 1024,
+      "wall_tps": 119.46,
+      "decode_tps": 124.98,
+      "draft_n": 3240,
+      "draft_acc": 564,
+      "acc_rate": 17.4,
+      "gpu": {
+        "vram_mib": 14775.0,
+        "power_w": 138.47,
+        "temp_c": 50.0,
+        "gpu_util": 52.0
+      }
+    },
+    "code_edit_1k": {
+      "n_pred": 1024,
+      "wall_tps": 157.41,
+      "decode_tps": 162.86,
+      "draft_n": 2652,
+      "draft_acc": 648,
+      "acc_rate": 24.4,
+      "gpu": {
+        "vram_mib": 14783.0,
+        "power_w": 154.02,
+        "temp_c": 53.0,
+        "gpu_util": 80.0
+      }
+    }
+  },
+  {
+    "name": "mmvq1_graphopt1_vocab0",
+    "rust_1k_think": {
+      "n_pred": 1024,
+      "wall_tps": 115.65,
+      "decode_tps": 118.01,
+      "draft_n": 3516,
+      "draft_acc": 522,
+      "acc_rate": 14.8,
+      "gpu": {
+        "vram_mib": 15258.0,
+        "power_w": 151.42,
+        "temp_c": 57.0,
+        "gpu_util": 53.0
+      }
+    },
+    "rust_1k": {
+      "n_pred": 1024,
+      "wall_tps": 121.63,
+      "decode_tps": 127.35,
+      "draft_n": 3240,
+      "draft_acc": 564,
+      "acc_rate": 17.4,
+      "gpu": {
+        "vram_mib": 14775.0,
+        "power_w": 142.11,
+        "temp_c": 56.0,
+        "gpu_util": 57.0
+      }
+    },
+    "code_edit_1k": {
+      "n_pred": 1024,
+      "wall_tps": 155.28,
+      "decode_tps": 160.16,
+      "draft_n": 2652,
+      "draft_acc": 648,
+      "acc_rate": 24.4,
+      "gpu": {
+        "vram_mib": 15059.0,
+        "power_w": 155.29,
+        "temp_c": 56.0,
+        "gpu_util": 79.0
+      }
+    }
+  },
+  {
+    "name": "mmvq1_graphopt1_vocab64k",
+    "rust_1k": {
+      "n_pred": 1024,
+      "wall_tps": 114.66,
+      "decode_tps": 120.14,
+      "draft_n": 3393,
+      "draft_acc": 542,
+      "acc_rate": 16.0,
+      "gpu": {
+        "vram_mib": 14839.0,
+        "power_w": 130.99,
+        "temp_c": 56.0,
+        "gpu_util": 37.0
+      }
+    },
+    "code_edit_1k": {
+      "n_pred": 1024,
+      "wall_tps": 146.24,
+      "decode_tps": 151.85,
+      "draft_n": 2726,
+      "draft_acc": 637,
+      "acc_rate": 23.4,
+      "gpu": {
+        "vram_mib": 14848.0,
+        "power_w": 147.94,
+        "temp_c": 58.0,
+        "gpu_util": 78.0
+      }
+    }
+  },
+  {
+    "name": "mmvq1_graphopt1_vocab32k",
+    "rust_1k": {
+      "n_pred": 1024,
+      "wall_tps": 117.52,
+      "decode_tps": 122.98,
+      "draft_n": 3428,
+      "draft_acc": 537,
+      "acc_rate": 15.7,
+      "gpu": {
+        "vram_mib": 14856.0,
+        "power_w": 143.43,
+        "temp_c": 59.0,
+        "gpu_util": 64.0
+      }
+    },
+    "code_edit_1k": {
+      "n_pred": 1024,
+      "wall_tps": 139.12,
+      "decode_tps": 144.39,
+      "draft_n": 3002,
+      "draft_acc": 596,
+      "acc_rate": 19.9,
+      "gpu": {
+        "vram_mib": 15033.0,
+        "power_w": 156.24,
+        "temp_c": 61.0,
+        "gpu_util": 77.0
+      }
+    }
+  }
+]

@@ -1,0 +1,192 @@
+[
+  {
+    "name": "q4km_df2_nvfp4_128k",
+    "status": "ok",
+    "rust_1k": {
+      "n_pred": 1024,
+      "wall_s": 26.812,
+      "wall_tps": 38.19,
+      "decode_tps": 39.88,
+      "prompt_tps": 51.17,
+      "draft_n": 3029,
+      "draft_acc": 589,
+      "acc_rate": 19.4,
+      "sample": " | ```rust\\n//! Lock-free single-producer single-consumer (SPSC) ring buffer.\\n//!\\n//! Design:\\n//! - Power-of-two capacity with bitmask indexing (no modulo).\\n//! - Cache-line padding on",
+      "gpu": {
+        "vram_mib": 15669.0,
+        "power_w": 91.45,
+        "temp_c": 45.0,
+        "gpu_util": 5.0
+      }
+    },
+    "code_edit_1k": {
+      "n_pred": 1024,
+      "wall_s": 18.454,
+      "wall_tps": 55.49,
+      "decode_tps": 57.99,
+      "prompt_tps": 217.86,
+      "draft_n": 2403,
+      "draft_acc": 679,
+      "acc_rate": 28.3,
+      "sample": " | # Thread-Safe Segmented LRU Cache with TTL, Metrics & Tests\\n\\n## Architecture Overview\\n\\n```\\n\u250c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510\\n\u2502                  SegmentedL",
+      "gpu": {
+        "vram_mib": 15770.0,
+        "power_w": 97.2,
+        "temp_c": 49.0,
+        "gpu_util": 16.0
+      }
+    }
+  },
+  {
+    "name": "nvfp4_q2k_vram100_nodraft_128k",
+    "status": "ok",
+    "rust_1k": {
+      "n_pred": 1024,
+      "wall_s": 7.838,
+      "wall_tps": 130.64,
+      "decode_tps": 138.67,
+      "prompt_tps": 126.2,
+      "draft_n": 0,
+      "draft_acc": 0,
+      "acc_rate": 0.0,
+      "sample": " | ```rust\\n//! Lock-free SPSC (Single-Producer, Single-Consumer) ring buffer.\\n//!\\n//! Uses `Acquire`/`Release` memory ordering for correct synchronization.\\n//! Each cache-line-padded ",
+      "gpu": {
+        "vram_mib": 14664.0,
+        "power_w": 146.15,
+        "temp_c": 53.0,
+        "gpu_util": 84.0
+      }
+    },
+    "code_edit_1k": {
+      "n_pred": 1024,
+      "wall_s": 7.645,
+      "wall_tps": 133.94,
+      "decode_tps": 138.39,
+      "prompt_tps": 889.07,
+      "draft_n": 0,
+      "draft_acc": 0,
+      "acc_rate": 0.0,
+      "sample": " | Here is the complete solution including the refactored `SegmentedTTLCache` implementation and a suite of `pytest` tests.\\n\\n### 1. Implementation\\n\\nThe implementation uses a **Segment",
+      "gpu": {
+        "vram_mib": 14708.0,
+        "power_w": 142.95,
+        "temp_c": 54.0,
+        "gpu_util": 84.0
+      }
+    }
+  },
+  {
+    "name": "nvfp4_q2k_vram100_df2_nvfp4_128k",
+    "status": "ok",
+    "rust_1k": {
+      "n_pred": 1024,
+      "wall_s": 9.253,
+      "wall_tps": 110.66,
+      "decode_tps": 116.21,
+      "prompt_tps": 145.8,
+      "draft_n": 3264,
+      "draft_acc": 556,
+      "acc_rate": 17.0,
+      "sample": " | ```rust\\n// Lock-free SPSC ring buffer with cache-line padding, batch operations,\\n// Acquire/Release memory ordering.\\n\\nuse std::alloc::{alloc, dealloc, Layout};\\nuse std::cell::Unsaf",
+      "gpu": {
+        "vram_mib": 15170.0,
+        "power_w": 122.58,
+        "temp_c": 55.0,
+        "gpu_util": 14.0
+      }
+    },
+    "code_edit_1k": {
+      "n_pred": 1024,
+      "wall_s": 7.59,
+      "wall_tps": 134.92,
+      "decode_tps": 139.21,
+      "prompt_tps": 933.08,
+      "draft_n": 2609,
+      "draft_acc": 650,
+      "acc_rate": 24.9,
+      "sample": " | Here is the complete solution containing the refactored `SegmentedLRUCache` implementation and a comprehensive suite of `pytest` tests.\\n\\n### Implementation\\n\\nThe implementation uses",
+      "gpu": {
+        "vram_mib": 15213.0,
+        "power_w": 141.04,
+        "temp_c": 56.0,
+        "gpu_util": 68.0
+      }
+    }
+  },
+  {
+    "name": "nvfp4_q2k_vram100_df2_q4_0_128k",
+    "status": "ok",
+    "rust_1k": {
+      "n_pred": 1024,
+      "wall_s": 8.109,
+      "wall_tps": 126.28,
+      "decode_tps": 133.08,
+      "prompt_tps": 157.87,
+      "draft_n": 3222,
+      "draft_acc": 562,
+      "acc_rate": 17.4,
+      "sample": " | ```rust\\n// Lock-free SPSC ring buffer with cache-line padding, batch operations,\\n// Acquire/Release memory ordering.\\n\\nuse std::alloc::{alloc, dealloc, Layout};\\nuse std::cell::Unsaf",
+      "gpu": {
+        "vram_mib": 15067.0,
+        "power_w": 148.12,
+        "temp_c": 57.0,
+        "gpu_util": 65.0
+      }
+    },
+    "code_edit_1k": {
+      "n_pred": 1024,
+      "wall_s": 6.606,
+      "wall_tps": 155.01,
+      "decode_tps": 160.29,
+      "prompt_tps": 963.38,
+      "draft_n": 2595,
+      "draft_acc": 652,
+      "acc_rate": 25.1,
+      "sample": " | Here is the complete solution containing the refactored `SegmentedLRUCache` implementation and a comprehensive suite of `pytest` tests.\\n\\n### Implementation\\n\\nThe implementation uses",
+      "gpu": {
+        "vram_mib": 15295.0,
+        "power_w": 157.67,
+        "temp_c": 58.0,
+        "gpu_util": 74.0
+      }
+    }
+  },
+  {
+    "name": "nvfp4_q2k_vram100_df2_nvfp4_256k",
+    "status": "ok",
+    "rust_1k": {
+      "n_pred": 1024,
+      "wall_s": 9.332,
+      "wall_tps": 109.73,
+      "decode_tps": 114.85,
+      "prompt_tps": 151.24,
+      "draft_n": 3264,
+      "draft_acc": 556,
+      "acc_rate": 17.0,
+      "sample": " | ```rust\\n// Lock-free SPSC ring buffer with cache-line padding, batch operations,\\n// Acquire/Release memory ordering.\\n\\nuse std::alloc::{alloc, dealloc, Layout};\\nuse std::cell::Unsaf",
+      "gpu": {
+        "vram_mib": 15970.0,
+        "power_w": 138.95,
+        "temp_c": 57.0,
+        "gpu_util": 66.0
+      }
+    },
+    "code_edit_1k": {
+      "n_pred": 1024,
+      "wall_s": 7.337,
+      "wall_tps": 139.57,
+      "decode_tps": 144.74,
+      "prompt_tps": 860.21,
+      "draft_n": 2609,
+      "draft_acc": 650,
+      "acc_rate": 24.9,
+      "sample": " | Here is the complete solution containing the refactored `SegmentedLRUCache` implementation and a comprehensive suite of `pytest` tests.\\n\\n### Implementation\\n\\nThe implementation uses",
+      "gpu": {
+        "vram_mib": 15884.0,
+        "power_w": 147.77,
+        "temp_c": 60.0,
+        "gpu_util": 76.0
+      }
+    }
+  }
+]
