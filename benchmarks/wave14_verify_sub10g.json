@@ -1,0 +1,31 @@
+{
+  "niah": {
+    "8k": {
+      "prompt_n": 7859,
+      "pp_tps": 963.34,
+      "tg_tps": 102.49,
+      "pass": true,
+      "ans": "SAPPHIRE-7419"
+    },
+    "32k": {
+      "prompt_n": 31846,
+      "pp_tps": 782.6,
+      "tg_tps": 123.31,
+      "pass": true,
+      "ans": "COBALT-8832"
+    },
+    "64k": {
+      "prompt_n": 63946,
+      "pp_tps": 403.94,
+      "tg_tps": 121.98,
+      "pass": true,
+      "ans": "OBSIDIAN-5194"
+    }
+  },
+  "sustained_2k": {
+    "n": 2048,
+    "decode": 225.44,
+    "wall": 210.07,
+    "acc": 66.6
+  }
+}

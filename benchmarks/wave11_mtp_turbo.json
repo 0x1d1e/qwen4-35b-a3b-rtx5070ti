@@ -1,0 +1,140 @@
+[
+  {
+    "name": "mtp_n5_bs",
+    "args": [
+      "--spec-type",
+      "draft-mtp",
+      "--spec-draft-n-max",
+      "5",
+      "-bs"
+    ],
+    "rust_1k": {
+      "decode": 196.24,
+      "wall": 181.38,
+      "acc": 47.9,
+      "da": 721,
+      "dn": 1505,
+      "gpu": "14887, 189.20, 52"
+    },
+    "code_edit_1k": {
+      "decode": 246.85,
+      "wall": 232.22,
+      "acc": 64.5,
+      "da": 780,
+      "dn": 1210,
+      "gpu": "14891, 189.41, 55"
+    }
+  },
+  {
+    "name": "mtp_n5_bs_pmin03",
+    "args": [
+      "--spec-type",
+      "draft-mtp",
+      "--spec-draft-n-max",
+      "5",
+      "-bs",
+      "--spec-draft-p-min",
+      "0.3"
+    ],
+    "rust_1k": {
+      "decode": 178.77,
+      "wall": 165.13,
+      "acc": 51.8,
+      "da": 721,
+      "dn": 1392,
+      "gpu": "15053, 177.65, 53"
+    },
+    "code_edit_1k": {
+      "decode": 235.4,
+      "wall": 220.92,
+      "acc": 64.9,
+      "da": 777,
+      "dn": 1197,
+      "gpu": "14877, 187.02, 56"
+    }
+  },
+  {
+    "name": "mtp_n6_bs_pmin04",
+    "args": [
+      "--spec-type",
+      "draft-mtp",
+      "--spec-draft-n-max",
+      "6",
+      "-bs",
+      "--spec-draft-p-min",
+      "0.4"
+    ],
+    "rust_1k": {
+      "decode": 165.14,
+      "wall": 153.6,
+      "acc": 47.9,
+      "da": 702,
+      "dn": 1467,
+      "gpu": "14796, 166.76, 54"
+    },
+    "code_edit_1k": {
+      "decode": 229.31,
+      "wall": 215.68,
+      "acc": 68.0,
+      "da": 807,
+      "dn": 1187,
+      "gpu": "14821, 188.27, 57"
+    }
+  },
+  {
+    "name": "mtp_n6_bs_pmin05",
+    "args": [
+      "--spec-type",
+      "draft-mtp",
+      "--spec-draft-n-max",
+      "6",
+      "-bs",
+      "--spec-draft-p-min",
+      "0.5"
+    ],
+    "rust_1k": {
+      "decode": 167.66,
+      "wall": 156.08,
+      "acc": 54.4,
+      "da": 710,
+      "dn": 1306,
+      "gpu": "14798, 167.53, 58"
+    },
+    "code_edit_1k": {
+      "decode": 227.36,
+      "wall": 213.71,
+      "acc": 72.3,
+      "da": 802,
+      "dn": 1110,
+      "gpu": "14829, 183.93, 60"
+    }
+  },
+  {
+    "name": "ngram_mtp_n5_bs",
+    "args": [
+      "--spec-type",
+      "ngram-simple,draft-mtp",
+      "--spec-draft-n-max",
+      "5",
+      "-bs",
+      "--spec-draft-p-min",
+      "0.4"
+    ],
+    "rust_1k": {
+      "decode": 169.08,
+      "wall": 157.32,
+      "acc": 51.0,
+      "da": 695,
+      "dn": 1364,
+      "gpu": "14795, 170.63, 59"
+    },
+    "code_edit_1k": {
+      "decode": 228.44,
+      "wall": 217.05,
+      "acc": 68.8,
+      "da": 791,
+      "dn": 1149,
+      "gpu": "14799, 165.52, 58"
+    }
+  }
+]

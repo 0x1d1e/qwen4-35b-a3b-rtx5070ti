@@ -1,0 +1,82 @@
+[
+  {
+    "name": "v2_mmvq_nvfp4_1",
+    "n_max": 4,
+    "rust_1k": {
+      "decode": 174.37,
+      "wall": 164.06,
+      "acc": 54.6,
+      "gpu": "14349, 154.13, 57"
+    },
+    "code_edit_1k": {
+      "decode": 208.94,
+      "wall": 200.31,
+      "acc": 70.5,
+      "gpu": "14363, 159.36, 59"
+    }
+  },
+  {
+    "name": "gsq_orig_mmid_0_n4",
+    "n_max": 4,
+    "rust_1k": {
+      "decode": 199.83,
+      "wall": 185.42,
+      "acc": 56.3,
+      "gpu": "14801, 182.07, 62"
+    },
+    "code_edit_1k": {
+      "decode": 235.04,
+      "wall": 224.34,
+      "acc": 74.3,
+      "gpu": "14785, 184.27, 62"
+    }
+  },
+  {
+    "name": "gsq_orig_mmid_1_n4",
+    "n_max": 4,
+    "rust_1k": {
+      "decode": 201.41,
+      "wall": 186.15,
+      "acc": 59.3,
+      "gpu": "14801, 176.49, 60"
+    },
+    "code_edit_1k": {
+      "decode": 226.77,
+      "wall": 215.39,
+      "acc": 72.5,
+      "gpu": "14805, 178.38, 60"
+    }
+  },
+  {
+    "name": "gsq_orig_mmid_6_n5",
+    "n_max": 5,
+    "rust_1k": {
+      "decode": 193.6,
+      "wall": 179.03,
+      "acc": 51.9,
+      "gpu": "14783, 182.23, 59"
+    },
+    "code_edit_1k": {
+      "decode": 233.0,
+      "wall": 221.61,
+      "acc": 68.9,
+      "gpu": "14815, 179.98, 59"
+    }
+  },
+  {
+    "name": "gsq_orig_mmid_8_n5",
+    "n_max": 5,
+    "rust_1k": {
+      "decode": 190.27,
+      "wall": 176.21,
+      "acc": 50.5,
+      "gpu": "14803, 171.83, 58"
+    },
+    "code_edit_1k": {
+      "decode": 236.96,
+      "wall": 225.26,
+      "acc": 69.1,
+      "gpu": "14815, 179.68, 57"
+    }
+  }
+]
