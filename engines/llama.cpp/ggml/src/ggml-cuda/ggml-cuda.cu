@@ -3755,7 +3755,10 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend, 
         const bool graph_reused     = cgraph->uid != 0 && cgraph->uid == graph->uid;
         const bool graph_compatible = graph_reused || ggml_cuda_graph_check_compability(cgraph);
         if (graph_compatible) {
-            const bool properties_changed = ggml_cuda_graph_update_required(cuda_ctx, cgraph);
+            static const bool fast_replay = std::getenv("GGML_CUDA_GRAPH_FAST_REPLAY") != nullptr;
+            const bool properties_changed = (fast_replay && graph_reused && graph->warmup_complete && !graph->instances.empty())
+                ? false
+                : ggml_cuda_graph_update_required(cuda_ctx, cgraph);
 
             if (!graph->warmup_complete) {
                 // Warmup: need at least 2 calls with no property change on the 2nd call
@@ -3795,6 +3798,18 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend, 
         CUDA_CHECK(cudaStreamBeginCapture(cuda_ctx->stream(), cudaStreamCaptureModeRelaxed));
     }
 
+    static const bool cg_stats = std::getenv("GGML_CUDA_GRAPH_STATS") != nullptr;
+    if (cg_stats && cgraph->n_nodes > 500) {
+        static int st_total = 0, st_replay = 0, st_cap = 0, st_direct = 0;
+        st_total++;
+        if (use_cuda_graph && !cuda_graph_update_required) st_replay++;
+        else if (use_cuda_graph && cuda_graph_update_required) st_cap++;
+        else st_direct++;
+        if (st_total % 50 == 0) {
+            fprintf(stderr, "[CG_STATS] n_nodes=%d total=%d replay=%d capture=%d direct=%d\n",
+                    cgraph->n_nodes, st_total, st_replay, st_cap, st_direct);
+        }
+    }
     ggml_cuda_graph_evaluate_and_capture(cuda_ctx, cgraph, use_cuda_graph, cuda_graph_update_required, graph_key);
 
 #if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && CUDART_VERSION >= 11010

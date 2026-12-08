@@ -1,0 +1,30 @@
+{
+  "sub10g_fastreplay": {
+    "code_edit_1k": {
+      "decode": 268.62,
+      "wall": 235.1,
+      "dl": 4.36,
+      "gpu": "12665, 165.93, 50"
+    },
+    "sustained_2k": {
+      "decode": 277.11,
+      "wall": 266.09,
+      "dl": 4.59,
+      "gpu": "12678, 167.01, 51"
+    }
+  },
+  "gsq_fastreplay": {
+    "code_edit_1k": {
+      "decode": 279.9,
+      "wall": 249.8,
+      "dl": 4.92,
+      "gpu": "14898, 171.12, 50"
+    },
+    "sustained_2k": {
+      "decode": 286.04,
+      "wall": 278.27,
+      "dl": 4.86,
+      "gpu": "14902, 167.89, 51"
+    }
+  }
+}
