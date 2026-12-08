@@ -13,10 +13,10 @@
 <line x1="829.0" y1="72" x2="829.0" y2="395" stroke="#eaeef2" stroke-width="1"/>
 <text x="829.0" y="415" text-anchor="middle" fill="#57606a" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11">400</text>
 <text x="403" y="99" text-anchor="end" fill="#1f2328" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="12" font-weight="600">qwen4fast (Sub10G+DF2 Q8, 128K, 10.70 GiB)</text>
-<rect x="415" y="84" width="421.0" height="15" rx="3" fill="#1a7f37"/>
-<text x="843.0" y="96" fill="#1f2328" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11" font-weight="700">406.8</text>
-<rect x="415" y="102" width="376.7" height="11" rx="3" fill="#1a7f37" fill-opacity="0.48"/>
-<text x="798.7" y="111" fill="#57606a" font-family="ui-monospace,SFMono-Regular,monospace" font-size="10.5">364.0</text>
+<rect x="415" y="84" width="439.3" height="15" rx="3" fill="#1a7f37"/>
+<text x="861.3" y="96" fill="#1f2328" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11" font-weight="700">424.5</text>
+<rect x="415" y="102" width="393.7" height="11" rx="3" fill="#1a7f37" fill-opacity="0.48"/>
+<text x="815.7" y="111" fill="#57606a" font-family="ui-monospace,SFMono-Regular,monospace" font-size="10.5">380.4</text>
 <text x="403" y="144" text-anchor="end" fill="#1f2328" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="12" font-weight="600">qwen4fast-sub10g (DF2 Q4, 16K, 9.93 GiB)</text>
 <rect x="415" y="129" width="416.3" height="15" rx="3" fill="#8250df"/>
 <text x="838.3" y="141" fill="#1f2328" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11" font-weight="700">402.3</text>

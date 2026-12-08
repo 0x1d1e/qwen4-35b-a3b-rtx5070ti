@@ -24,7 +24,7 @@ fi
 
 if [ ! -x "$Q4F_DIR/qwen4_fast_iq" ]; then
   echo "[qwen4_fast] Compiling qwen4_fast_iq for sm_120..."
-  nvcc -O3 -std=c++17 --use_fast_math -gencode "arch=compute_120,code=sm_120" \
+  nvcc -O3 -std=c++17 --use_fast_math --extra-device-vectorization -gencode "arch=compute_120a,code=sm_120a" \
     "$Q4F_DIR/csrc/engine_iq.cu" -lcublas -o "$Q4F_DIR/qwen4_fast_iq"
 fi
 

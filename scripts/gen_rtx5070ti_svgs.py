@@ -35,7 +35,7 @@ THEMES = {
 }
 
 BARS = [
-    ("qwen4fast (Sub10G+DF2 Q8, 128K, 10.70 GiB)", 406.8, 364.0, "accent2"),
+    ("qwen4fast (Sub10G+DF2 Q8, 128K, 10.70 GiB)", 424.5, 380.4, "accent2"),
     ("qwen4fast-sub10g (DF2 Q4, 16K, 9.93 GiB)", 402.3, 367.4, "sub10g"),
     ("Centurion flagship (llama.cpp, 256K, 10.56 GiB)", 360.9, 230.6, "accent"),
     ("Basalt v0.7.1 NVFP4 (256K, ~14.3 GiB + 8G RAM)", 348.2, 253.9, "comp"),
@@ -53,7 +53,7 @@ PROGRESSION = [
     ("DF2 hc_mix", 323.2),
     ("AsyncH2D", 352.2),
     ("RegHoist", 360.9),
-    ("MegaGraph", 406.8),
+    ("MegaGraph", 424.5),
 ]
 
 def make_bench_svg(mode: str) -> str:
@@ -95,7 +95,7 @@ def make_prog_svg(mode: str) -> str:
     lines = [
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}">',
         f'<rect width="{W}" height="{H}" rx="12" fill="{t["bg"]}" stroke="{t["border"]}" stroke-width="1"/>',
-        f'<text x="24" y="32" fill="{t["text"]}" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="15" font-weight="700">Engineering Progression: 69.5 &#8594; 406.8 tok/s (CODE_EDIT_1K, 5.85x Speedup, 0-diff parity)</text>',
+        f'<text x="24" y="32" fill="{t["text"]}" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="15" font-weight="700">Engineering Progression: 69.5 &#8594; 424.5 tok/s (CODE_EDIT_1K, 5.85x Speedup, 0-diff parity)</text>',
     ]
     for tick in [0, 100, 200, 300, 400]:
         gy = y1 - (tick / vmax) * (y1 - y0)

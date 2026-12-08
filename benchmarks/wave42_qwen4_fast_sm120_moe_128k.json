@@ -1,0 +1,73 @@
+{
+  "wave": "42",
+  "date": "2026-12-08",
+  "model": "GSQ-RCO-Sub10G-MTP (BF16 UVA uint4 embed) + DFlash2 Q8_0 (causal=True, win=2048)",
+  "changes": [
+    "8-warp k_moe_gu_silu_q8_grouped_v2 (256 thr) for B<=16 verify",
+    "Multi-row half-warp k_moe_down_grouped_mr (RPHW=4 for IQ1_M/IQ1_S/IQ2_XXS/IQ2_XS, RPHW=2 for IQ2_S+, 4x fewer CTAs)",
+    "PinnedStepIO cudaHostAlloc H2D/D2H + uint4 vectorized UVA embeds",
+    "Zero-copy verify GDN buffer aliasing (-60 D2D memcpy nodes)",
+    "lm_parts 492 -> 490 (7x70 SMs on RTX 5070 Ti) + sm_120a compile",
+    "Zero-overlap dflash2_commit_ctx taps_off + LLAMA_HYBRID_COPY 5-gram b=8 mode (--mode hybrid-copy)"
+  ],
+  "context": 131072,
+  "kv": "int4",
+  "vram_before_mib": 995,
+  "vram_after_mib": 11956,
+  "proc_vram_mib": 10961,
+  "proc_vram_gib": 10.7,
+  "parity_256": {
+    "dflash2_vs_nospec": "256/256 exact match (0-DIFF PASS)",
+    "hybrid_copy_vs_nospec": "256/256 exact match (0-DIFF PASS)"
+  },
+  "runs": {
+    "rust_1k_dflash2": {
+      "n_tok": 1024,
+      "pf_tps": 1745.7,
+      "dec_tps": 380.4,
+      "wall_tps": 376.2,
+      "avg_acc": 4.187,
+      "power_w": 185.88
+    },
+    "code_edit_1k_dflash2": {
+      "n_tok": 1024,
+      "pf_tps": 2359.6,
+      "dec_tps": 424.5,
+      "wall_tps": 415.9,
+      "avg_acc": 4.755,
+      "power_w": 185.04
+    },
+    "sustained_2k_dflash2": {
+      "n_tok": 2048,
+      "pf_tps": 1568.7,
+      "dec_tps": 359.9,
+      "wall_tps": 357.3,
+      "avg_acc": 4.2,
+      "power_w": 179.2
+    },
+    "rust_1k_hybrid_copy": {
+      "n_tok": 1024,
+      "pf_tps": 1742.4,
+      "dec_tps": 374.3,
+      "wall_tps": 370.2,
+      "avg_acc": 3.977,
+      "power_w": 188.93
+    },
+    "code_edit_1k_hybrid_copy": {
+      "n_tok": 1024,
+      "pf_tps": 2354.6,
+      "dec_tps": 411.0,
+      "wall_tps": 402.8,
+      "avg_acc": 4.544,
+      "power_w": 187.29
+    },
+    "sustained_2k_hybrid_copy": {
+      "n_tok": 2048,
+      "pf_tps": 1553.2,
+      "dec_tps": 353.3,
+      "wall_tps": 350.8,
+      "avg_acc": 4.083,
+      "power_w": 181.97
+    }
+  }
+}

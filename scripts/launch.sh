@@ -6,7 +6,7 @@
 #   flagship         : 256K ctx, llama.cpp Sub10G-MTP + DFlash2 Q8_0 (10.56 GiB, 357.3-360.9 CODE_EDIT_1K / 555.5 AGENTIC_EDIT)
 #   sub10g           : 128K ctx, llama.cpp Sub10G-MTP + DFlash2 Q4_0 (9.87 GiB <=10.0 GiB strict, 330.3 CODE_EDIT_1K / 333.4 2K)
 #   quality          : 256K ctx, llama.cpp official GSQ-RCO-IQ2_S + DFlash2 Q8_0 (13.51 GiB, 312.2 CODE_EDIT_1K / 328.6 2K)
-#   qwen4fast        : 128K ctx, patched qwen4_fast_iq Sub10G-MTP + DFlash2 Q8_0 (10.70 GiB, 406.8 CODE_EDIT_1K / 399.0 wall / 364.0 RUST_1K, 0-diff)
+#   qwen4fast        : 128K ctx, patched qwen4_fast_iq Sub10G-MTP + DFlash2 Q8_0 (10.70 GiB, 424.5 CODE_EDIT_1K / 415.9 wall / 380.4 RUST_1K, 0-diff)
 #   qwen4fast-sub10g : 16K ctx,  patched qwen4_fast_iq Sub10G-MTP + DFlash2 Q4_0 (9.93 GiB <=10.0 GiB strict, 402.3 CODE_EDIT_1K / 393.6 wall, 0-diff)
 set -euo pipefail
 . "$(dirname "$0")/common.sh"
