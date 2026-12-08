@@ -1,0 +1,32 @@
+[
+  {
+    "name": "mmvf512_nvfp4shape512",
+    "rust_1k": {
+      "decode": 152.58,
+      "wall": 134.05,
+      "acc": 19.7,
+      "gpu": "15907, 159.95"
+    },
+    "code_edit_1k": {
+      "decode": 157.27,
+      "wall": 152.28,
+      "acc": 25.7,
+      "gpu": "15847, 149.43"
+    }
+  },
+  {
+    "name": "mmvf512_nvfp4shape0",
+    "rust_1k": {
+      "decode": 141.03,
+      "wall": 133.44,
+      "acc": 19.9,
+      "gpu": "15787, 156.84"
+    },
+    "code_edit_1k": {
+      "decode": 175.68,
+      "wall": 169.75,
+      "acc": 28.4,
+      "gpu": "15791, 155.14"
+    }
+  }
+]
