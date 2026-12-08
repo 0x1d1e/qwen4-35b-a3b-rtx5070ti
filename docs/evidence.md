@@ -88,6 +88,8 @@ A compact index of the checked-in wave receipts. Rates are decode tok/s unless e
 | 44 | Persistent L2 arena | [JSON](../benchmarks/wave44_qwen4_fast_sm120_l2arena_128k.json) |
 | 45 | Occupied 8–120 Ki retrieval | [JSON](../benchmarks/wave45_qwen4_fast_niah_128k.json) |
 | 46 | 256 Ki allocation and 248 Ki occupied retrieval | [JSON](../benchmarks/wave46_qwen4_fast_256k.json) |
+| 47 | Reproducibility manifest, 5-trial median/IQR baseline (`422.8` edit / `378.1` rust / `358.1` 2K, `IQR <= 0.6`), `O(1)` `serve.py` decoder, and `10/10` quality check (`488.4` HTTP wall on coding) | [Manifest](../benchmarks/reproducibility-manifest.json) · [5-Trial](../benchmarks/wave47_baseline_5trial_128k.json) · [Quality](../benchmarks/wave47_quality_check.json) |
+| 49 | 1D flattened persistent-CTA MoE (`280` GU / `560` Down on 70 SMs): `-10.0` edit / `-12.0` rust / `-7.9` 2K across 5 trials (0-diff pass, reverted to Wave 42 due to heterogeneous expert tail imbalance + inter-tile `__syncthreads()`) | [JSON](../benchmarks/wave49_persistent_moe_5trial_128k.json) |
 
 Additional records: [L4 quantization plan](../benchmarks/l4_lightcone_quant_plan.json) is an analyzer output/projection rather than measured accuracy; [quality prompts](../benchmarks/quality/prompts.json) are test inputs rather than results; [machine manifest](../benchmarks/machine-manifest.json) is a host snapshot. The repository has no separate Wave 27 receipt or individual Wave 33–37 JSONs in this snapshot.
 

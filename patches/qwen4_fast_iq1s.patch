@@ -552,10 +552,134 @@ index 6186508..7c7ae78 100644
      }
  
 diff --git a/tools/serve.py b/tools/serve.py
-index 8091571..d39535a 100755
+index 8091571..f7e6216 100755
 --- a/tools/serve.py
 +++ b/tools/serve.py
-@@ -1012,7 +1012,7 @@ def main() -> None:
+@@ -16,6 +16,7 @@ Supports:
+ from __future__ import annotations
+ 
+ import argparse
++import codecs
+ import json
+ import os
+ import re
+@@ -271,40 +272,92 @@ def parse_qwen4_tool_call(body: str, tools: Optional[List[Dict[str, Any]]] = Non
+     return None
+ 
+ 
++def _build_byte_decoder_trans() -> Dict[int, str]:
++    bs = (
++        list(range(ord("!"), ord("~") + 1))
++        + list(range(ord("¡"), ord("¬") + 1))
++        + list(range(ord("®"), ord("ÿ") + 1))
++    )
++    cs = bs[:]
++    n = 0
++    for b in range(256):
++        if b not in bs:
++            bs.append(b)
++            cs.append(256 + n)
++            n += 1
++    return str.maketrans({chr(c): chr(b) for b, c in zip(bs, cs)})
++
++
++_BYTE_DECODER_TRANS = _build_byte_decoder_trans()
++
++
+ class IncrementalDecoder:
+-    """Safe streaming BPE decoder that avoids splitting multi-byte UTF-8 characters."""
++    """Exact O(1) UTF-8-safe streaming BPE decoder (ByteLevel fast path + bounded fallback)."""
+ 
+     def __init__(self, tokenizer: Any):
+         self.tokenizer = tokenizer
+-        self.ids: List[int] = []
+-        self.emitted_text: str = ""
++        self._utf8 = codecs.getincrementaldecoder("utf-8")(errors="replace")
++        self._pending: List[int] = []
++        backend = getattr(tokenizer, "backend_tokenizer", None) or getattr(tokenizer, "_tok", None)
++        self._id_to_token = getattr(backend, "id_to_token", None) if backend is not None else None
++        self._byte_level = False
++        if self._id_to_token is not None:
++            if type(getattr(backend, "decoder", None)).__name__ == "ByteLevel":
++                self._byte_level = True
++            else:
++                try:
++                    probe = backend.encode(" ", add_special_tokens=False).ids
++                    self._byte_level = len(probe) == 1 and self._id_to_token(probe[0]) == "Ġ"
++                except Exception:
++                    self._byte_level = False
++        self._added: Dict[int, str] = {}
++        if self._byte_level:
++            raw_added = (
++                backend.get_added_tokens_decoder()
++                if hasattr(backend, "get_added_tokens_decoder")
++                else getattr(tokenizer, "added_tokens_decoder", None)
++            )
++            if raw_added:
++                self._added = {int(k): str(v.content if hasattr(v, "content") else v) for k, v in raw_added.items()}
+ 
+     def reset(self) -> None:
+-        self.ids.clear()
+-        self.emitted_text = ""
++        self._utf8.reset()
++        self._pending.clear()
+ 
+     def push(self, token_id: int) -> str:
+-        self.ids.append(token_id)
+-        full = self.tokenizer.decode(self.ids, skip_special_tokens=False)
+-        # Hold back incomplete trailing UTF-8 sequence (replacement char)
+-        if full.endswith("\ufffd"):
+-            return ""
+-        if full.startswith(self.emitted_text):
+-            delta = full[len(self.emitted_text):]
+-            self.emitted_text = full
+-            return delta
+-        self.emitted_text = full
+-        return full
++        if self._byte_level:
++            added_str = self._added.get(token_id)
++            if added_str is not None:
++                prefix = self._utf8.decode(b"", final=True)
++                self._utf8.reset()
++                return prefix + added_str
++            tok_str = self._id_to_token(token_id)
++            if not tok_str:
++                return ""
++            try:
++                raw = tok_str.translate(_BYTE_DECODER_TRANS).encode("latin-1")
++            except UnicodeEncodeError:
++                prefix = self._utf8.decode(b"", final=True)
++                self._utf8.reset()
++                return prefix + tok_str
++            return self._utf8.decode(raw, final=False)
++        self._pending.append(token_id)
++        text = self.tokenizer.decode(self._pending, skip_special_tokens=False)
++        if not text.endswith("\ufffd") or len(self._pending) >= 4:
++            self._pending.clear()
++            return text
++        return ""
+ 
+     def flush(self) -> str:
+-        if not self.ids:
++        if self._byte_level:
++            rem = self._utf8.decode(b"", final=True)
++            self._utf8.reset()
++            return rem
++        if not self._pending:
+             return ""
+-        full = self.tokenizer.decode(self.ids, skip_special_tokens=False)
+-        if full.startswith(self.emitted_text):
+-            delta = full[len(self.emitted_text):]
+-            self.emitted_text = full
+-            return delta
+-        return ""
++        text = self.tokenizer.decode(self._pending, skip_special_tokens=False)
++        self._pending.clear()
++        return text
+ 
+ 
+ class EngineWorker:
+@@ -1012,7 +1065,7 @@ def main() -> None:
      ap.add_argument("--max-seq", type=int, default=None, help="Context window limit (e.g. 65536, 262144)")
      ap.add_argument("--kv", choices=["bf16", "fp8", "int8", "int4"], default=None, help="KV cache precision")
      ap.add_argument("--expert-profile", default=None, help="Optional 12 GB expert profile (.bin)")
