@@ -1,0 +1,30 @@
+{
+  "schema": "qwen4.machine.manifest.v1",
+  "generated_at": "2026-12-08T03:22:52.535722+00:00",
+  "reference_rtx3050_repo": "https://github.com/LazyGreed/qwen4-35b-a3b-rtx3050",
+  "reference_rtx3050_sha": "ad00856d8f1d9c546050d5778c6e28c1d72aa05e",
+  "gpu": {
+    "name": "NVIDIA GeForce RTX 5070 Ti",
+    "compute_capability": "12.0",
+    "arch_target": "sm_120a",
+    "sm_count": 70,
+    "vram_total_mib": 16275.4,
+    "l2_cache_mib": 48.0,
+    "nvidia_smi": "NVIDIA GeForce RTX 5070 Ti, 617.42, 16303 MiB, 13766 MiB, 300.00 W, 14001 MHz, 3090 MHz"
+  },
+  "cpu": {
+    "model": "Intel(R) Core(TM) i7-14700F",
+    "logical_cpus": 28,
+    "l3_cache": "33 MiB (1 instance)"
+  },
+  "memory": {
+    "ram_total_mib": 48170,
+    "ram_available_mib": 35852
+  },
+  "software": {
+    "os": "Linux-6.18.33.2-microsoft-standard-WSL2-x86_64-with-glibc2.39",
+    "nvcc": "Cuda compilation tools, release 12.9, V12.9.86 Build cuda_12.9.r12.9/compiler.36037853_0",
+    "torch": "2.7.1+cu128",
+    "torch_cuda": "12.8"
+  }
+}

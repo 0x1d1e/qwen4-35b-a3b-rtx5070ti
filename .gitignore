@@ -1,0 +1,13 @@
+models/
+logs/
+build/
+engines/llama.cpp/build*/
+engines/kinetic/target/
+*.gguf
+*.bin
+*.safetensors
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+*.log
