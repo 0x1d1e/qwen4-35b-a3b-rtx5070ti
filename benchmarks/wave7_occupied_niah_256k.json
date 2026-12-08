@@ -1,0 +1,26 @@
+[
+  {
+    "target_ctx": 8192,
+    "prompt_n": 7800,
+    "pp_tps": 1127.12,
+    "tg_tps": 91.37,
+    "needle_pass": true,
+    "gpu_mib_w": "12232, 161.36"
+  },
+  {
+    "target_ctx": 32768,
+    "prompt_n": 31010,
+    "pp_tps": 781.21,
+    "tg_tps": 65.68,
+    "needle_pass": true,
+    "gpu_mib_w": "12306, 136.95"
+  },
+  {
+    "target_ctx": 65536,
+    "prompt_n": 61951,
+    "pp_tps": 379.97,
+    "tg_tps": 55.81,
+    "needle_pass": false,
+    "gpu_mib_w": "12239, 121.15"
+  }
+]
