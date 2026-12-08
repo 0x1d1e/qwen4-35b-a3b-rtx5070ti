@@ -1319,6 +1319,67 @@ static void mul_mat_vec_q_switch_fusion(
         sample_ratio, stride_sample_x, stride_sample_y, stride_sample_dst, ids_stride);
 }
 
+// Centurion #1: Half-warp (16-lane) MoE kernel for short-K ffn_down_exps (blocks_per_row_x <= blocks_per_iter / 2)
+// Eliminates 50% dead lanes in every warp on IQ1_M/IQ2_XXS/IQ2_XS/IQ2_S when ncols_x == 512 (2 superblocks).
+template <ggml_type type, int c_rows_per_halfwarp>
+static __global__ void mul_mat_vec_q_moe_halfwarp(
+        const void * vx_ptr, const void * vy_ptr, const int32_t * ids_ptr,
+        float * dst_ptr,
+        const uint32_t ncols_x, const uint3 nchannels_y, const uint32_t nrows_x,
+        const uint32_t stride_row_x, const uint32_t stride_col_y, uint32_t stride_col_dst,
+        const uint32_t stride_channel_x, const uint32_t stride_channel_y, const uint32_t stride_channel_dst,
+        const uint32_t ncols_dst, const uint32_t ids_stride) {
+    const void    * GGML_CUDA_RESTRICT vx  = vx_ptr;
+    const void    * GGML_CUDA_RESTRICT vy  = vy_ptr;
+    const int32_t * GGML_CUDA_RESTRICT ids = ids_ptr;
+    float         * GGML_CUDA_RESTRICT dst = dst_ptr;
+
+    constexpr int qk  = ggml_cuda_type_traits<type>::qk;
+    constexpr int qi  = ggml_cuda_type_traits<type>::qi;
+    constexpr int vdr = get_vdr_mmvq(type);
+    constexpr int half_warp = 16;
+    constexpr vec_dot_q_cuda_t vec_dot_q_cuda = get_vec_dot_q_cuda(type);
+
+    const uint32_t token_idx = threadIdx.y;
+    if (token_idx >= ncols_dst) return;
+
+    const int hw_id   = threadIdx.x >> 4;   // 0 or 1
+    const int hw_lane = threadIdx.x & 15;   // 0..15
+    const int row0    = (2 * c_rows_per_halfwarp) * blockIdx.x + hw_id * c_rows_per_halfwarp;
+    const int blocks_per_row_x = ncols_x / qk;
+    constexpr int blocks_per_iter_hw = vdr * half_warp / qi;
+
+    const uint32_t channel_dst = blockIdx.y;
+    ggml_cuda_pdl_sync();
+    const uint32_t channel_x = ids[channel_dst + token_idx * ids_stride];
+    const uint32_t channel_y = fastmodulo(channel_dst, nchannels_y);
+
+    const block_q8_1 * y = ((const block_q8_1 *) vy) + channel_y * stride_channel_y + token_idx * stride_col_y;
+    const int kbx_offset = channel_x * stride_channel_x + row0 * stride_row_x;
+
+    float tmp[c_rows_per_halfwarp] = {0.0f};
+    for (int kbx = hw_lane / (qi / vdr); kbx < blocks_per_row_x; kbx += blocks_per_iter_hw) {
+        const int kby = kbx * (qk / QK8_1);
+        const int kqs = vdr * (hw_lane % (qi / vdr));
+#pragma unroll
+        for (int i = 0; i < c_rows_per_halfwarp; ++i) {
+            if (uint32_t(row0 + i) < nrows_x) {
+                tmp[i] += vec_dot_q_cuda(vx, &y[kby], kbx_offset + i * stride_row_x + kbx, kqs);
+            }
+        }
+    }
+    ggml_cuda_pdl_lc();
+
+#pragma unroll
+    for (int i = 0; i < c_rows_per_halfwarp; ++i) {
+        tmp[i] = warp_reduce_sum<half_warp>(tmp[i]);
+    }
+
+    if (hw_lane < c_rows_per_halfwarp && uint32_t(row0 + hw_lane) < nrows_x) {
+        dst[channel_dst * stride_channel_dst + token_idx * stride_col_dst + row0 + hw_lane] = tmp[hw_lane];
+    }
+}
+
 template <ggml_type type>
 static void mul_mat_vec_q_moe_launch(
         const void * vx, const void * vy, const int32_t * ids, const ggml_cuda_mm_fusion_args_device fusion, float * dst,
@@ -1328,27 +1389,83 @@ static void mul_mat_vec_q_moe_launch(
         const uint32_t ncols_dst, const uint32_t ids_stride,
         const int warp_size, const int nchannels_dst, cudaStream_t stream) {
 
-    constexpr int rows_per_block = 2; // 2 gives best perf based on tuning
-    const int64_t nblocks_rows = (nrows_x + rows_per_block - 1) / rows_per_block;
-    const dim3 block_nums(nblocks_rows, nchannels_dst + (fusion.shared_up != nullptr));
-    const dim3 block_dims(warp_size, ncols_dst);
-    const ggml_cuda_kernel_launch_params launch_params = ggml_cuda_kernel_launch_params(block_nums, block_dims, 0, stream);
-
     const bool has_fusion = fusion.gate != nullptr || fusion.x_bias != nullptr || fusion.gate_bias != nullptr ||
                             fusion.x_scale != nullptr || fusion.gate_scale != nullptr;
 
-    if (has_fusion) {
-        ggml_cuda_kernel_launch(mul_mat_vec_q_moe<type, rows_per_block, true>, launch_params,
-            vx, vy, ids, fusion, dst, ncols_x, nchannels_y, nrows_x,
-            stride_row_x, stride_col_y, stride_col_dst,
-            stride_channel_x, stride_channel_y, stride_channel_dst,
-            ncols_dst, ids_stride);
+    static const int moe_rpb_env = []() {
+        const char * e = std::getenv("GGML_CUDA_MOE_RPB");
+        return e ? std::atoi(e) : 0;
+    }();
+    constexpr int default_rpb = (type == GGML_TYPE_IQ1_M || type == GGML_TYPE_IQ2_XXS || type == GGML_TYPE_IQ2_XS) ? 4 : 2;
+    const int moe_rpb = moe_rpb_env > 0 ? moe_rpb_env : default_rpb;
+    static const bool moe_hw = []() {
+        const char * e = std::getenv("GGML_CUDA_MOE_HALFWARP");
+        return e == nullptr || std::atoi(e) != 0;
+    }();
+
+    constexpr int qk  = ggml_cuda_type_traits<type>::qk;
+    constexpr int qi  = ggml_cuda_type_traits<type>::qi;
+    constexpr int vdr = get_vdr_mmvq(type);
+    if constexpr (vdr * 16 >= qi && (vdr * 16) % qi == 0) {
+        const int blocks_per_row_x = ncols_x / qk;
+        const int blocks_per_iter_hw = vdr * 16 / qi;
+        if (moe_hw && !has_fusion && !fusion.shared_up && warp_size == 32 &&
+            blocks_per_row_x > 0 && blocks_per_row_x <= blocks_per_iter_hw) {
+            if (moe_rpb >= 4) {
+                constexpr int rphw = 4; // 8 rows per warp
+                const int64_t nblocks_rows = (nrows_x + 2 * rphw - 1) / (2 * rphw);
+                const dim3 block_nums(nblocks_rows, nchannels_dst);
+                const dim3 block_dims(32, ncols_dst);
+                const ggml_cuda_kernel_launch_params lp(block_nums, block_dims, 0, stream);
+                ggml_cuda_kernel_launch(mul_mat_vec_q_moe_halfwarp<type, rphw>, lp,
+                    vx, vy, ids, dst, ncols_x, nchannels_y, nrows_x,
+                    stride_row_x, stride_col_y, stride_col_dst,
+                    stride_channel_x, stride_channel_y, stride_channel_dst,
+                    ncols_dst, ids_stride);
+                return;
+            } else {
+                constexpr int rphw = 2; // 4 rows per warp
+                const int64_t nblocks_rows = (nrows_x + 2 * rphw - 1) / (2 * rphw);
+                const dim3 block_nums(nblocks_rows, nchannels_dst);
+                const dim3 block_dims(32, ncols_dst);
+                const ggml_cuda_kernel_launch_params lp(block_nums, block_dims, 0, stream);
+                ggml_cuda_kernel_launch(mul_mat_vec_q_moe_halfwarp<type, rphw>, lp,
+                    vx, vy, ids, dst, ncols_x, nchannels_y, nrows_x,
+                    stride_row_x, stride_col_y, stride_col_dst,
+                    stride_channel_x, stride_channel_y, stride_channel_dst,
+                    ncols_dst, ids_stride);
+                return;
+            }
+        }
+    }
+
+    auto dispatch = [&](auto rpb_tag) {
+        constexpr int rows_per_block = decltype(rpb_tag)::value;
+        const int64_t nblocks_rows = (nrows_x + rows_per_block - 1) / rows_per_block;
+        const dim3 block_nums(nblocks_rows, nchannels_dst + (fusion.shared_up != nullptr));
+        const dim3 block_dims(warp_size, ncols_dst);
+        const ggml_cuda_kernel_launch_params launch_params = ggml_cuda_kernel_launch_params(block_nums, block_dims, 0, stream);
+        if (has_fusion) {
+            ggml_cuda_kernel_launch(mul_mat_vec_q_moe<type, rows_per_block, true>, launch_params,
+                vx, vy, ids, fusion, dst, ncols_x, nchannels_y, nrows_x,
+                stride_row_x, stride_col_y, stride_col_dst,
+                stride_channel_x, stride_channel_y, stride_channel_dst,
+                ncols_dst, ids_stride);
+        } else {
+            ggml_cuda_kernel_launch(mul_mat_vec_q_moe<type, rows_per_block, false>, launch_params,
+                vx, vy, ids, fusion, dst, ncols_x, nchannels_y, nrows_x,
+                stride_row_x, stride_col_y, stride_col_dst,
+                stride_channel_x, stride_channel_y, stride_channel_dst,
+                ncols_dst, ids_stride);
+        }
+    };
+
+    if (moe_rpb == 4) {
+        dispatch(std::integral_constant<int, 4>{});
+    } else if (moe_rpb == 8) {
+        dispatch(std::integral_constant<int, 8>{});
     } else {
-        ggml_cuda_kernel_launch(mul_mat_vec_q_moe<type, rows_per_block, false>, launch_params,
-            vx, vy, ids, fusion, dst, ncols_x, nchannels_y, nrows_x,
-            stride_row_x, stride_col_y, stride_col_dst,
-            stride_channel_x, stride_channel_y, stride_channel_dst,
-            ncols_dst, ids_stride);
+        dispatch(std::integral_constant<int, 2>{});
     }
 }
 
