@@ -3423,7 +3423,7 @@ struct ggml_tensor * ggml_mul_mat_ext(
         struct ggml_tensor  * scale_b) {
     GGML_ASSERT(ggml_can_mul_mat(a, b));
     GGML_ASSERT(!ggml_is_transposed(a));
-    GGML_ASSERT(!ggml_needs_scale(a->type) || scale_a != NULL);
+    GGML_ASSERT(!ggml_needs_scale(a->type) || a->type == GGML_TYPE_NVFP4 || scale_a != NULL);
     if (ggml_needs_scale(b->type)) {
         GGML_LOG_ERROR("%s: tensor type %s is currently not supported as operand b\n",
                 __func__, ggml_type_name(b->type));
@@ -3506,7 +3506,7 @@ struct ggml_tensor * ggml_mul_mat_id_ext(
                 __func__, ggml_type_name(b->type));
         GGML_ABORT("fatal error");
     }
-    GGML_ASSERT(!ggml_needs_scale(as->type) || scale_as != NULL);
+    GGML_ASSERT(!ggml_needs_scale(as->type) || as->type == GGML_TYPE_NVFP4 || scale_as != NULL);
     GGML_ASSERT(scale_as == NULL || scale_as->type == GGML_TYPE_F32);
     GGML_ASSERT(scale_b == NULL || scale_b->type == GGML_TYPE_F32);
 
