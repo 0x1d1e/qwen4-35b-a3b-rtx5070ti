@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdarg>
 #include <cstring>
+#include <stdexcept>
 #include <vector>
 
 struct llama_logger_state {
