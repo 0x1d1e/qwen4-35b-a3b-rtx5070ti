@@ -1,0 +1,63 @@
+[
+  {
+    "name": "l4_fast_nvfp4_gpusel_256k_peak",
+    "rust_1k": {
+      "n_pred": 1024,
+      "decode_tps": 153.08,
+      "wall_tps": 142.56,
+      "acc": 20.1,
+      "draft_acc": 597,
+      "draft_n": 2969,
+      "gpu_mib_w_c": "12041, 157.93, 55"
+    },
+    "code_edit_1k": {
+      "n_pred": 1024,
+      "decode_tps": 201.89,
+      "wall_tps": 188.09,
+      "acc": 31.6,
+      "draft_acc": 704,
+      "draft_n": 2226,
+      "gpu_mib_w_c": "12051, 163.21, 57"
+    },
+    "long_edit_1k": {
+      "n_pred": 1024,
+      "decode_tps": 193.74,
+      "wall_tps": 162.79,
+      "acc": 31.0,
+      "draft_acc": 699,
+      "draft_n": 2253,
+      "gpu_mib_w_c": "12059, 159.85, 58"
+    },
+    "quality_tail": " 180.84760827439936}, \"math\": {\"accuracy\": 0.0, \"accuracy_per_second\": 0.0, \"cases\": 1, \"completion_tokens\": 3, \"passed\": 0, \"scored\": 1, \"seconds\": 0.26737716900015585, \"tokens_per_second\": 11.220105333669126}, \"needle\": {\"accuracy\": 1.0, \"accuracy_per_second\": 0.4565293931533781, \"cases\": 6, \"completion_tokens\": 72, \"passed\": 6, \"scored\": 6, \"seconds\": 13.142636793999827, \"tokens_per_second\": 5.478352717840537}, \"perplexity\": {\"accuracy\": null, \"accuracy_per_second\": null, \"cases\": 1, \"completion_tokens\": 64, \"passed\": 0, \"scored\": 0, \"seconds\": 0.9372997609998492, \"tokens_per_second\": 68.28125074066918}, \"structured\": {\"accuracy\": 1.0, \"accuracy_per_second\": 2.301822280191629, \"cases\": 1, \"completion_tokens\": 22, \"passed\": 1, \"scored\": 1, \"seconds\": 0.43443840500003716, \"tokens_per_second\": 50.64009016421584}, \"tool\": {\"accuracy\": 1.0, \"accuracy_per_second\": 0.9240171511850694, \"cases\": 1, \"completion_tokens\": 82, \"passed\": 1, \"scored\": 1, \"seconds\": 1.0822309939999286, \"tokens_per_second\": 75.76940639717569}}, \"cases\": 11, \"completion_tokens\": 561, \"passed\": 9, \"perplexity\": 1.475852313079343, \"scored\": 10, \"seconds\": 17.622369661999528, \"tokens_per_second\": 31.8345381898172}\n\n"
+  },
+  {
+    "name": "l4_fast_nvfp4_sub10g_total_256k",
+    "rust_1k": {
+      "n_pred": 1024,
+      "decode_tps": 103.85,
+      "wall_tps": 98.67,
+      "acc": 20.1,
+      "draft_acc": 597,
+      "draft_n": 2969,
+      "gpu_mib_w_c": "10487, 132.68, 59"
+    },
+    "code_edit_1k": {
+      "n_pred": 1024,
+      "decode_tps": 138.9,
+      "wall_tps": 130.2,
+      "acc": 31.6,
+      "draft_acc": 704,
+      "draft_n": 2226,
+      "gpu_mib_w_c": "10497, 133.21, 58"
+    },
+    "long_edit_1k": {
+      "n_pred": 1024,
+      "decode_tps": 130.45,
+      "wall_tps": 109.11,
+      "acc": 31.0,
+      "draft_acc": 699,
+      "draft_n": 2253,
+      "gpu_mib_w_c": "10505, 124.64, 58"
+    }
+  }
+]
