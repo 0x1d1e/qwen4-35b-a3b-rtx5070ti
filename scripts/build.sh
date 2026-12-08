@@ -18,9 +18,10 @@ cmake -S "$SRC" -B "$BUILD" \
   -DCMAKE_CUDA_ARCHITECTURES="120a-real" \
   -DCMAKE_CUDA_COMPILER="$CUDA_HOME/bin/nvcc" \
   -DLLAMA_BUILD_TESTS=OFF \
-  -DLLAMA_BUILD_EXAMPLES=ON \
+  -DLLAMA_BUILD_EXAMPLES=OFF \
+  -DLLAMA_BUILD_APP=OFF \
   -DLLAMA_BUILD_SERVER=ON -DCMAKE_EXE_LINKER_FLAGS="-Wl,-rpath,/usr/local/cuda/lib64" -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-rpath,/usr/local/cuda/lib64"
 
-cmake --build "$BUILD" -j"$(nproc)" --target llama-server llama-cli llama-bench llama-quantize llama-perplexity
+cmake --build "$BUILD" -j"${JOBS:-12}" --target llama-server llama-cli llama-bench llama-quantize llama-perplexity
 echo "Built SM 12.0 binaries in $BUILD/bin"
 ls -lh "$BUILD/bin/llama-server" "$BUILD/bin/llama-bench" "$BUILD/bin/llama-quantize"
