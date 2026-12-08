@@ -35,9 +35,9 @@ THEMES = {
 }
 
 BARS = [
+    ("Basalt v0.7.1 NVFP4 (256K, ~14.3 GiB + 8G RAM)", 348.20, 253.90, "comp"),
     ("Centurion Flagship + FH32 (256K, ~10.3 GiB)", 270.62, 219.55, "accent"),
     ("Centurion GSQ-RCO-IQ2_S + FH32 (256K, ~13.6 GiB)", 259.76, 183.77, "accent2"),
-    ("Centurion L4-Fast-NVFP4 + DF2 (256K, ~10.5 GiB)", 201.89, 153.08, "accent2"),
     ("Centurion Strict <10GB (-ncmoe 3, 256K, ~9.9 GiB)", 226.15, 148.18, "sub10g"),
     ("Strata 0.1.75.1 Q4_K_M + MTP (16K, ~13.6 GiB)", 140.30, 123.70, "comp"),
     ("llama.cpp Q4_K_M baseline (128K, ~13.9 GiB)", 69.48, 71.01, "base"),
@@ -58,7 +58,7 @@ def make_bench_svg(mode: str) -> str:
     t = THEMES[mode]
     W, H = 920, 390
     x0, bar_max = 405, 450
-    vmax = 300.0
+    vmax = 380.0
     lines = [
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}">',
         f'<rect width="{W}" height="{H}" rx="12" fill="{t["bg"]}" stroke="{t["border"]}" stroke-width="1"/>',
@@ -66,7 +66,7 @@ def make_bench_svg(mode: str) -> str:
         f'<text x="24" y="54" fill="{t["muted"]}" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="12">Solid bar: CODE_EDIT_1K tok/s  |  Lower bar: RUST_1K tok/s  |  Process VRAM excludes ~1.27 GiB WSL2 desktop</text>',
     ]
     # Grid lines
-    for tick in [0, 50, 100, 150, 200, 250, 300]:
+    for tick in [0, 100, 200, 300, 380]:
         gx = x0 + (tick / vmax) * bar_max
         lines.append(f'<line x1="{gx:.1f}" y1="72" x2="{gx:.1f}" y2="352" stroke="{t["grid"]}" stroke-width="1"/>')
         lines.append(f'<text x="{gx:.1f}" y="370" text-anchor="middle" fill="{t["muted"]}" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11">{tick}</text>')

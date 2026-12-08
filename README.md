@@ -27,6 +27,7 @@ All runs on RTX 5070 Ti 16GB (896 GB/s GDDR7, 70 SMs, `sm_120a`), i7-14700F, 48 
 
 | Configuration | Context | `RUST_1K` (Wall) | `CODE_EDIT_1K` (Wall) | Process VRAM | Power | Verification |
 |---|---:|---:|---:|---:|---:|---|
+| **Basalt `v0.7.1`** (`NVFP4.basalt`, `spec=8`, `q4_0` KV, `+8.0 GiB` RAM) | **256K** | **253.9** (243.5) | **348.2** (323.0) | ~14.3 GiB | 186 W | **Sustained 2K: `358.0`** (`346.4` wall); only `205 MiB` VRAM free |
 | **Centurion `flagship`** (`Sub10G-MTP`, FH32, MTP `n=4`, `Q8_0` MMQ, `MTP_CTX=8K`) | **256K** | **219.6** (199.5) | **270.6** (246.9) | ~10.3 GiB | 175 W | **Sustained 2K: `225.4`** (`210.1` wall); **8K/32K/64K NIAH PASS** |
 | **Centurion `GSQ-RCO-IQ2_S` + FlashHead(32) + MTP(`n=5`) + `-bs`** | **256K** | 183.8 (169.9) | **259.8** (245.2) | ~13.6 GiB | 194 W | Official BF16-calibrated GSQ-RCO (`9/10`, PPL `2.153`) |
 | **Centurion `L4-Fast-NVFP4` + DFlash2(`Q4_0`)** | **256K** | 153.1 (142.6) | 201.9 (188.1) | ~10.5 GiB | 163 W | `9/10`, PPL `1.476`; 8K/32K PASS, 64K FAIL (double-quant) |
@@ -34,7 +35,7 @@ All runs on RTX 5070 Ti 16GB (896 GB/s GDDR7, 70 SMs, `sm_120a`), i7-14700F, 48 
 | **Strata `0.1.75.1`** (`Q4_K_M`, `--spec 2` MTP, `int8` KV) | 16K | 123.7 (97.5) | 140.3 (105.9) | ~13.6 GiB | 175 W | Reference competitor |
 | **llama.cpp `Q4_K_M`** (`-ncmoe 40`, no draft) | 128K | 71.0 | 69.5 | ~13.9 GiB | 125 W | Baseline |
 
-> **Other engines tested on this host:** Kinetic `0.1.1` (`--features cuda`) fails on split Q4_K_M (`missing per_layer_token_embd.weight`) and timed out (>60s) on single-file `NVFP4-Q2K`. Basalt `v0.7.1` prebuilt runs via a `uv` CUDA 13 runtime shim (`/tmp/cu13`); its 32.02 GiB `.basalt` pack benchmark harness lives at [`scripts/bench_basalt_v071.py`](scripts/bench_basalt_v071.py).
+> **Other engines tested on this host:** Kinetic `0.1.1` (`--features cuda`) fails on split Q4_K_M (`missing per_layer_token_embd.weight`) and timed out (>60s) on single-file `NVFP4-Q2K`. Basalt `v0.7.1` was benchmarked live via our `uv` CUDA 13 shim (`/tmp/cu13`, `wave18_basalt_v071_256k.json`). Basalt leads raw throughput (`348.2` vs `270.6` `CODE_EDIT_1K`, `358.0` vs `225.4` sustained 2K) via fused SM 12.0 NVFP4 MoE + `spec=8` (`dl=4.3`), while Centurion uses **`3.8–4.4 GiB` less VRAM** (`~10.3` / `~9.9 GiB` vs `~14.3 GiB` + `8.0 GiB` RAM) and zero host-RAM expert spilling.
 
 <p align="center">
   <picture>

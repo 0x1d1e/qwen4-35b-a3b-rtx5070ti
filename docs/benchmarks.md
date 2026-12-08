@@ -6,6 +6,7 @@ Every figure below is backed by raw JSON under `benchmarks/wave*.json`. Runs use
 
 | Wave | Model / Config | Context | `RUST_1K` Decode (Wall) | `CODE_EDIT_1K` Decode (Wall) | `nvidia-smi` Total | Power | Raw Data |
 |---|---|---:|---:|---:|---:|---:|---|
+| Ref | **Basalt `v0.7.1`** (`NVFP4.basalt`, `spec=8`, `q4_0` KV, `+8.0 GiB` RAM) | 256K | **253.90 (243.46)** | **348.20 (322.97)** | 15,631 MiB | 186.1 W | `wave18_basalt_v071_256k.json` |
 | Ref | **Strata `0.1.75.1`** (`Q4_K_M`, `--spec 2` MTP, `int8` KV) | 16K | 123.70 (97.54) | 140.30 (105.90) | 15,184 MiB | 175.2 W | — |
 | Base | `Q4_K_M` (`-ncmoe 40 --moe-cache-mib 10240`, no draft) | 128K | 71.01 | 69.48 | 15,509 MiB | 124.7 W | `wave1c` |
 | 1C | `NVFP4-Q2K` (`-ncmoe 0`, no draft) | 128K | 138.67 | 138.39 | 14,664 MiB | 146.2 W | `wave1c_sm120_nvfp4.json` |
