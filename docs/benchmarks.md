@@ -37,3 +37,6 @@ Every figure below is backed by raw JSON under `benchmarks/wave*.json`. Runs use
   - **`225.44 tok/s`** decode (**`210.07 tok/s`** wall-clock, `66.6%` acceptance over 2,048 tokens)
 - **Core Quality Suite (`benchmarks/quality/prompts.json`, `wave15_strict_sub10g.json`):**
   - `coding/merge_sorted`: PASS (`266.81 tok/s`) · `math/average_speed`: PASS (`284.50 tok/s`) · `tool/weather_paris`: PASS (`177.03 tok/s`) · `structured/person`: PASS (`233.76 tok/s`)
+
+| 21B | **`GSQ-RCO-Sub10G-MTP`** + DF2 `hc_mix` (`-t 8`, RAM-warmed PLE) | 256K | 212.10 (196.86) | **323.16 (295.48)** | 12,706 MiB | 172.7 W | `wave21b_ram_warmed.json` (2K: 307.35 / 296.01 wall) |
+| 21B | **`GSQ-RCO-IQ2_S`** + DF2 `hc_mix` (`-t 8`, RAM-warmed PLE) | 256K | **224.56 (206.33)** | 284.81 (264.57) | 14,927 MiB | 172.5 W | `wave21b_ram_warmed.json` (2K: **328.58 / 315.95 wall**, `dl=5.31`) |

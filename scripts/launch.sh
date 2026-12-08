@@ -3,9 +3,9 @@
 #
 # Usage: ./scripts/launch.sh [flagship|sub10g|quality] [extra llama-server args...]
 #
-#   flagship : 256K ctx, DFlash2 Q8_0 (hc_mix fix), ~11.1 GiB process VRAM, 230.6 RUST_1K / 315.3 CODE_EDIT_1K / 317.0 2K
+#   flagship : 256K ctx, DFlash2 Q8_0 (hc_mix fix), ~11.1 GiB process VRAM, 230.6 RUST_1K / 323.2 CODE_EDIT_1K / 317.0 2K
 #   sub10g   : 256K ctx, -ncmoe 3 + MTP(8K) + FH32, ~9.9 GiB process VRAM (<10 GB strict), 226.2 CODE_EDIT_1K
-#   quality  : 256K ctx, official GSQ-RCO-IQ2_S + DFlash2 Q8_0, ~13.6 GiB process VRAM, 310.6 CODE_EDIT_1K / 310.0 2K
+#   quality  : 256K ctx, official GSQ-RCO-IQ2_S + DFlash2 Q8_0, ~13.6 GiB process VRAM, 310.6 CODE_EDIT_1K / 328.6 2K
 set -euo pipefail
 . "$(dirname "$0")/common.sh"
 
@@ -29,7 +29,7 @@ ARGS=(
   --host 127.0.0.1 --port "${PORT:-8080}"
   -c 262144 -ngl 99 -fa on
   -ctk q4_0 -ctv q4_0 -ctkd q4_0 -ctvd q4_0
-  -b 256 -ub 128 -np 1 -bs --jinja --alias qwen4
+  -t 8 -tb 12 -b 256 -ub 128 -np 1 -bs --jinja --alias qwen4
   -ot "token_embd=CPU"
 )
 
