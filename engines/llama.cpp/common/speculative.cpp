@@ -1668,7 +1668,7 @@ struct common_speculative_impl_draft_dflash2 final : public common_speculative_i
         hybrid_copy_enabled = std::getenv("LLAMA_HYBRID_COPY") != nullptr;
         if (hybrid_copy_enabled) {
             if (const char * v = std::getenv("LLAMA_HYBRID_COPY_MAX")) {
-                hybrid_copy_max      = std::clamp(std::atoi(v), 4, 16);
+                hybrid_copy_max      = std::clamp(std::atoi(v), 4, 32);
                 hybrid_copy_override = true;
             }
             LOG_INF("%s: Hybrid code-copy fast path enabled (max=%d%s)\n", __func__,
@@ -1676,10 +1676,10 @@ struct common_speculative_impl_draft_dflash2 final : public common_speculative_i
         }
         if (ecospec_enabled) {
             if (const char * v = std::getenv("LLAMA_ECOSPEC_CTOK")) {
-                ecospec_ctok_ms = std::max(0.5, std::atof(v));
+                ecospec_ctok_ms = std::max(0.05, std::atof(v));
             }
             if (const char * v = std::getenv("LLAMA_ECOSPEC_T0")) {
-                ecospec_t0_ms = std::max(5.0, std::atof(v));
+                ecospec_t0_ms = std::max(1.0, std::atof(v));
             }
             if (const char * v = std::getenv("LLAMA_ECOSPEC_BUCKETS")) {
                 ecospec_buckets = std::atoi(v) != 0;
