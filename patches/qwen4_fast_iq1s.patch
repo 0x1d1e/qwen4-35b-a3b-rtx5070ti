@@ -1,25 +1,80 @@
 diff --git a/csrc/engine_iq.cu b/csrc/engine_iq.cu
-index 6cd75e1..fbd93e2 100644
+index 6cd75e1..cd5d6b4 100644
 --- a/csrc/engine_iq.cu
 +++ b/csrc/engine_iq.cu
-@@ -248,6 +248,8 @@ struct Qwen4IQEngine {
+@@ -222,6 +222,27 @@ static uint64_t find_gguf_first_tensor_offset(const std::string& path, uint64_t&
+ // ============================================================================
+ // Main Multi-Arch Qwen4 IQ Engine
+ // ============================================================================
++struct StepIn { int pos; int df_ctx_len; int64_t anchor; };
++struct StepOut { int64_t verify_ids[8]; int n_acc; int pad; };
++
++__global__ void k_df_pack_step_res(
++    const int64_t* __restrict__ out_ids,
++    const int64_t* __restrict__ df_block,
++    StepOut* __restrict__ h_out_dev
++) {
++    if (threadIdx.x == 0 && blockIdx.x == 0) {
++        int n_acc = 1;
++        #pragma unroll
++        for (int k = 0; k < 7; ++k) {
++            if (out_ids[k] == df_block[k + 1]) n_acc++;
++            else break;
++        }
++        #pragma unroll
++        for (int k = 0; k < 8; ++k) h_out_dev->verify_ids[k] = out_ids[k];
++        h_out_dev->n_acc = n_acc;
++    }
++}
++
+ struct Qwen4IQEngine {
+     cudaStream_t stream = nullptr;
+     cublasHandle_t cublas_h = nullptr;
+@@ -248,6 +269,10 @@ struct Qwen4IQEngine {
      uint8_t* d_exp_uva_dev  = nullptr;
      uint8_t* h_embed_uva    = nullptr; // zero-copy UVA pinned RAM for token_embd on <=16GB GPUs
      const __nv_bfloat16* d_embed = nullptr;
-+    struct PinnedStepIO { int pos; int df_ctx_len; int64_t anchor; int64_t draft_blk[128]; int64_t verify_ids[128]; };
++    struct PinnedStepIO { StepIn in; StepOut out; int64_t draft_blk[128]; int64_t verify_ids[128]; };
 +    PinnedStepIO* h_io = nullptr;
++    StepIn*  d_step_in  = nullptr;
++    StepOut* d_step_out = nullptr;
      uint8_t* d_df_slab      = nullptr;
      uint8_t* h_df_cb_uva    = nullptr; // zero-copy UVA for pred_cb + succ_cb (0 MiB VRAM!)
      const __nv_bfloat16 *d_df_pred_cb = nullptr, *d_df_succ_cb = nullptr;
-@@ -1116,6 +1118,7 @@ struct Qwen4IQEngine {
+@@ -620,6 +645,8 @@ struct Qwen4IQEngine {
+         if (eff_total_b >= (20ULL << 30))      pf_chunk = (req_max_seq <= 262144) ? 2048 : ((req_max_seq <= 524544) ? 1024 : 512);
+         else if (eff_total_b >= (14ULL << 30)) pf_chunk = 512;
+         else                                   pf_chunk = 256;
++        if (const char* e = std::getenv("QWEN4_PF_CHUNK")) { int v = atoi(e); if (v >= 64 && v <= 2048) pf_chunk = v; }
++        if (const char* e = std::getenv("QWEN4_MAX_VERIFY_T")) { int v = atoi(e); if (v >= 8 && v <= 128) max_verify_T = v; }
+         bool make_df_lm_q4 = (!dflash_path.empty() && eff_total_b >= (18ULL << 30));
+ 
+         // 1. Partition dense tensors: raw vs coalesced 16x32 s8tc_packed!
+@@ -1114,8 +1141,12 @@ struct Qwen4IQEngine {
+         int C = pf_chunk;
+         CUDA_CHECK(cudaMalloc(&d_tok_ids, C * sizeof(int64_t)));
          CUDA_CHECK(cudaMalloc(&d_out_ids, (size_t)max_verify_T * sizeof(int64_t)));
-         CUDA_CHECK(cudaMalloc(&d_pos, sizeof(int)));
-         CUDA_CHECK(cudaMalloc(&d_df_ctx_len, sizeof(int)));
-+        CUDA_CHECK(cudaHostAlloc(&h_io, sizeof(PinnedStepIO), cudaHostAllocDefault));
+-        CUDA_CHECK(cudaMalloc(&d_pos, sizeof(int)));
+-        CUDA_CHECK(cudaMalloc(&d_df_ctx_len, sizeof(int)));
++        CUDA_CHECK(cudaMalloc(&d_step_in, sizeof(StepIn)));
++        CUDA_CHECK(cudaMemset(d_step_in, 0, sizeof(StepIn)));
++        d_pos        = &d_step_in->pos;
++        d_df_ctx_len = &d_step_in->df_ctx_len;
++        CUDA_CHECK(cudaHostAlloc(&h_io, sizeof(PinnedStepIO), cudaHostAllocMapped));
++        CUDA_CHECK(cudaHostGetDevicePointer(&d_step_out, &h_io->out, 0));
  
          CUDA_CHECK(cudaMalloc(&d_hyper,  (size_t)C * HC_DIM * sizeof(__nv_bfloat16)));
          CUDA_CHECK(cudaMalloc(&d_normed, (size_t)C * HC_DIM * sizeof(__nv_bfloat16)));
-@@ -1265,7 +1268,7 @@ struct Qwen4IQEngine {
+@@ -1227,7 +1258,7 @@ struct Qwen4IQEngine {
+             CUDA_CHECK(cudaMalloc(&d_df_part_i,   7 * DF_TOPK_BLOCKS_IQ * 16 * sizeof(int)));
+             CUDA_CHECK(cudaMalloc(&d_df_top16_v,  7 * 16 * sizeof(float)));
+             CUDA_CHECK(cudaMalloc(&d_df_top16_i,  7 * 16 * sizeof(int64_t)));
+-            CUDA_CHECK(cudaMalloc(&d_df_anchor,   sizeof(int64_t)));
++            d_df_anchor = &d_step_in->anchor;
+             CUDA_CHECK(cudaMalloc(&d_df_block,    8 * sizeof(int64_t)));
+         }
+     }
+@@ -1265,7 +1296,7 @@ struct Qwen4IQEngine {
          bool need_dense_q8 = exact_path;
  
          // 1. Embed + widen to 4 streams [B, 8192]
@@ -28,7 +83,7 @@ index 6cd75e1..fbd93e2 100644
          // Initial grouped RMSNorm for Layer 0 attn HC
          k_grouped_rmsnorm_2048_iq<<<dim3(B, 4), 256, 0, stream>>>(d_hyper, layers[0].ahc_norm, d_normed, need_dense_q8 ? d_q8_8192 : nullptr);
  
-@@ -1328,36 +1331,34 @@ struct Qwen4IQEngine {
+@@ -1328,36 +1359,34 @@ struct Qwen4IQEngine {
              // Attention / GDN Sub-Block
              if (l % 4 != 3) {
                  int gi = gdn_idx++;
@@ -74,7 +129,7 @@ index 6cd75e1..fbd93e2 100644
                              d_wy_W, d_wy_U, d_wy_Q, d_wy_K, d_wy_Mqk, d_wy_Glast, B, C_pad, n_ch);
                          k_pf_gdn_wy_state_and_out_iq<<<dim3(32, 4), 256, 0, stream>>>(
                              d_wy_W, d_wy_U, d_wy_Q, d_wy_K, d_wy_Mqk, d_wy_Glast,
-@@ -1365,12 +1366,12 @@ struct Qwen4IQEngine {
+@@ -1365,12 +1394,12 @@ struct Qwen4IQEngine {
                      } else {
                          // Wave 2: Read-only GDN verify (state_out=nullptr) eliminates 120 MB/step global writes + 60 MiB VRAM!
                          k_gdn_recurrence_iq<<<dim3(32, 16), 128, 0, stream>>>(
@@ -89,7 +144,7 @@ index 6cd75e1..fbd93e2 100644
                  matmul_iq(lw.gdn_out, d_gdn_core, need_dense_q8 ? d_q8_4096 : nullptr, d_block_out, B, false, false, exact_path);
              } else {
                  int qi = qsa_idx++;
-@@ -1516,7 +1517,7 @@ struct Qwen4IQEngine {
+@@ -1516,7 +1545,7 @@ struct Qwen4IQEngine {
                  if (exact_path) {
                      // Exact __dp4a grouped MoE (100% 0-diff across T=1, 8, 16, 32, 64, 128!)
                      if (B <= 16) {
@@ -98,7 +153,7 @@ index 6cd75e1..fbd93e2 100644
                          DISPATCH_GGML_TYPE(lw.gu_type, CALL_MOE_GU_GRP);
                          #undef CALL_MOE_GU_GRP
                      } else {
-@@ -1524,7 +1525,10 @@ struct Qwen4IQEngine {
+@@ -1524,7 +1553,10 @@ struct Qwen4IQEngine {
                          DISPATCH_GGML_TYPE(lw.gu_type, CALL_MOE_GU_PF8);
                          #undef CALL_MOE_GU_PF8
                      }
@@ -110,7 +165,7 @@ index 6cd75e1..fbd93e2 100644
                      DISPATCH_GGML_TYPE(lw.dn_type, CALL_MOE_DN_GRP);
                      #undef CALL_MOE_DN_GRP
                  } else {
-@@ -1635,11 +1639,12 @@ struct Qwen4IQEngine {
+@@ -1635,11 +1667,12 @@ struct Qwen4IQEngine {
      // ========================================================================
      // DFlash2 Context Commit + Draft Block (165 MiB VRAM + 0-VRAM UVA codebooks!)
      // ========================================================================
@@ -126,7 +181,7 @@ index 6cd75e1..fbd93e2 100644
          k_df_plain_rmsnorm_q8<<<n_tok, 256, 0, stream>>>(d_df_ctx_h, df_hnorm, d_df_ctx_h, need_q8 ? d_df_q8_2048 : nullptr);
          for (int l = 0; l < DF_NUM_LAYERS; ++l) {
              // Rows 2048..2560 of df_layers[l].qkv are K[256] + V[256] = 512 rows!
-@@ -1652,7 +1657,7 @@ struct Qwen4IQEngine {
+@@ -1652,7 +1685,7 @@ struct Qwen4IQEngine {
      }
  
      void dflash2_draft_body(const int* ctx_len_ptr, int ctx_len_imm) {
@@ -135,7 +190,29 @@ index 6cd75e1..fbd93e2 100644
          k_df_plain_rmsnorm_q8<<<8, 256, 0, stream>>>(d_df_x, df_layers[0].in_norm, d_df_xn, nullptr);
  
          for (int l = 0; l < DF_NUM_LAYERS; ++l) {
-@@ -1800,9 +1805,7 @@ struct Qwen4IQEngine {
+@@ -1733,6 +1766,7 @@ struct Qwen4IQEngine {
+             CUDA_CHECK(cudaGraphDestroy(g));
+             return ex;
+         };
++        reset_state();
+         int64_t dummy[128];
+         for (int i = 0; i < 128; ++i) dummy[i] = 1;
+         CUDA_CHECK(cudaMemcpyAsync(d_tok_ids, dummy, (size_t)max_verify_T * sizeof(int64_t), cudaMemcpyHostToDevice, stream));
+@@ -1766,11 +1800,13 @@ struct Qwen4IQEngine {
+                 dflash2_draft_body(d_df_ctx_len, 0);
+                 CUDA_CHECK(cudaMemcpyAsync(d_tok_ids, d_df_block, 8 * sizeof(int64_t), cudaMemcpyDeviceToDevice, stream));
+                 forward_target_body(8, true, false, d_pos, 0, true);
++                k_df_pack_step_res<<<1, 32, 0, stream>>>(d_out_ids, d_df_block, d_step_out);
+             });
+             graph_df_verify_sparse = cap([&]() {
+                 dflash2_draft_body(d_df_ctx_len, 0);
+                 CUDA_CHECK(cudaMemcpyAsync(d_tok_ids, d_df_block, 8 * sizeof(int64_t), cudaMemcpyDeviceToDevice, stream));
+                 forward_target_body(8, true, true, d_pos, 0, true);
++                k_df_pack_step_res<<<1, 32, 0, stream>>>(d_out_ids, d_df_block, d_step_out);
+             });
+         }
+         for (int n_acc = 1; n_acc <= 8; ++n_acc) {
+@@ -1800,9 +1836,7 @@ struct Qwen4IQEngine {
                      dflash2_commit_ctx(B, nullptr, p);
                  } else {
                      int rem = B - skip;
@@ -146,7 +223,7 @@ index 6cd75e1..fbd93e2 100644
                  }
              }
              cur_pos = p + B;
-@@ -1880,7 +1883,7 @@ struct Qwen4IQEngine {
+@@ -1880,7 +1914,7 @@ struct Qwen4IQEngine {
          const std::vector<int64_t>& prompt_ids, int max_new,
          const std::vector<int64_t>& stop_ids, bool use_prompt_lookup,
          double& pf_sec, double& dec_sec, double& avg_accept,
@@ -155,7 +232,7 @@ index 6cd75e1..fbd93e2 100644
      ) {
          double t0 = now_sec();
          int64_t anchor = prefill(prompt_ids);
-@@ -1912,19 +1915,44 @@ struct Qwen4IQEngine {
+@@ -1912,19 +1946,44 @@ struct Qwen4IQEngine {
              ring.p[ring.n & 3] = idx;
              ring.n++;
          };
@@ -203,30 +280,57 @@ index 6cd75e1..fbd93e2 100644
                  size_t hs = hist.size();
                  int mpos = -1, best_ctx = -1, best_avail = 0;
                  auto it4 = ngram4_pos.find(hash4(hist[hs-4], hist[hs-3], hist[hs-2], hist[hs-1]));
-@@ -1965,7 +1993,8 @@ struct Qwen4IQEngine {
+@@ -1965,9 +2024,11 @@ struct Qwen4IQEngine {
                  }
              }
  
 -            CUDA_CHECK(cudaMemcpyAsync(d_pos, &cur_pos, sizeof(int), cudaMemcpyHostToDevice, stream));
-+            h_io->pos = cur_pos;
-+            CUDA_CHECK(cudaMemcpyAsync(d_pos, &h_io->pos, sizeof(int), cudaMemcpyHostToDevice, stream));
              bool sparse = (cur_pos + T > 2051);
++            int n_acc = 1;
              if (got_lookup) {
++                h_io->in.pos = cur_pos;
++                CUDA_CHECK(cudaMemcpyAsync(d_pos, &h_io->in.pos, sizeof(int), cudaMemcpyHostToDevice, stream));
                  CUDA_CHECK(cudaMemcpyAsync(d_tok_ids, draft_blk, (size_t)T * sizeof(int64_t), cudaMemcpyHostToDevice, stream));
-@@ -1978,8 +2007,10 @@ struct Qwen4IQEngine {
+                 cudaGraphExec_t g = nullptr;
+                 if      (T == 128) g = sparse ? graph_t128_sparse : graph_t128_dense;
+@@ -1976,23 +2037,25 @@ struct Qwen4IQEngine {
+                 else if (T == 16)  g = sparse ? graph_t16_sparse  : graph_t16_dense;
+                 else               g = sparse ? graph_t8_sparse   : graph_t8_dense;
                  CUDA_CHECK(cudaGraphLaunch(g, stream));
++                CUDA_CHECK(cudaMemcpyAsync(verify_ids, d_out_ids, (size_t)T * sizeof(int64_t), cudaMemcpyDeviceToHost, stream));
++                CUDA_CHECK(cudaStreamSynchronize(stream));
++                for (int k = 0; k < T - 1; ++k) {
++                    if (verify_ids[k] == draft_blk[k + 1]) n_acc++;
++                    else break;
++                }
              } else if (has_dflash) {
                  T = 8;
 -                CUDA_CHECK(cudaMemcpyAsync(d_df_anchor, &anchor, sizeof(int64_t), cudaMemcpyHostToDevice, stream));
 -                CUDA_CHECK(cudaMemcpyAsync(d_df_ctx_len, &df_ctx_len, sizeof(int), cudaMemcpyHostToDevice, stream));
-+                h_io->anchor = anchor;
-+                h_io->df_ctx_len = df_ctx_len;
-+                CUDA_CHECK(cudaMemcpyAsync(d_df_anchor, &h_io->anchor, sizeof(int64_t), cudaMemcpyHostToDevice, stream));
-+                CUDA_CHECK(cudaMemcpyAsync(d_df_ctx_len, &h_io->df_ctx_len, sizeof(int), cudaMemcpyHostToDevice, stream));
++                h_io->in.pos = cur_pos;
++                h_io->in.df_ctx_len = df_ctx_len;
++                h_io->in.anchor = anchor;
++                CUDA_CHECK(cudaMemcpyAsync(d_step_in, &h_io->in, sizeof(StepIn), cudaMemcpyHostToDevice, stream));
                  CUDA_CHECK(cudaGraphLaunch(sparse ? graph_df_verify_sparse : graph_df_verify_dense, stream));
-                 CUDA_CHECK(cudaMemcpyAsync(draft_blk, d_df_block, 8 * sizeof(int64_t), cudaMemcpyDeviceToHost, stream));
+-                CUDA_CHECK(cudaMemcpyAsync(draft_blk, d_df_block, 8 * sizeof(int64_t), cudaMemcpyDeviceToHost, stream));
++                CUDA_CHECK(cudaStreamSynchronize(stream));
++                n_acc = h_io->out.n_acc;
++                for (int k = 0; k < n_acc; ++k) verify_ids[k] = h_io->out.verify_ids[k];
              } else {
-@@ -2015,7 +2046,7 @@ struct Qwen4IQEngine {
+                 break;
+             }
+-            CUDA_CHECK(cudaMemcpyAsync(verify_ids, d_out_ids, (size_t)T * sizeof(int64_t), cudaMemcpyDeviceToHost, stream));
+-            CUDA_CHECK(cudaStreamSynchronize(stream));
+-
+-            int n_acc = 1;
+-            for (int k = 0; k < T - 1; ++k) {
+-                if (verify_ids[k] == draft_blk[k + 1]) n_acc++;
+-                else break;
+-            }
+             if (got_lookup) {
+                 if (n_acc == T)          pl_win = std::min(max_verify_T, pl_win * 2);
+                 else if (n_acc * 2 < T)  pl_win = std::max(8, pl_win / 2);
+@@ -2015,7 +2078,7 @@ struct Qwen4IQEngine {
                  int64_t tok = verify_ids[k];
                  out.push_back(tok);
                  hist.push_back(tok);
@@ -235,7 +339,7 @@ index 6cd75e1..fbd93e2 100644
                  if (is_stop(tok)) { stopped = true; break; }
              }
              if (stream_tokens && out.size() > prev_sz) {
-@@ -2063,7 +2094,7 @@ void Qwen4IQEngine::launch_output_hc_and_lmhead(const __nv_bfloat16* norm_src, i
+@@ -2063,7 +2126,7 @@ void Qwen4IQEngine::launch_output_hc_and_lmhead(const __nv_bfloat16* norm_src, i
      k_hc_mix_finalize_q8<<<lm_B, 256, 0, stream>>>(norm_src, d_hc_up, d_mixed, d_q8_2048);
  
      // Wave 4.7: 873 GB/s coalesced INT8-TC LM-Head Argmax (100% 0-DIFF across T=1, 8, 16, 32, 64, 128!)
@@ -244,7 +348,7 @@ index 6cd75e1..fbd93e2 100644
      if (w_lm_head.is_s8tc) {
          auto launch_lm_p = [&](auto bt_tag) {
              constexpr int BT = decltype(bt_tag)::value;
-@@ -2212,7 +2243,8 @@ int main(int argc, char** argv) {
+@@ -2212,7 +2275,8 @@ int main(int argc, char** argv) {
                  out = eng.generate_nospec(req_prompt, req_max_new, req_stops, pf_s, dec_s, true);
              } else {
                  bool use_pl = (req_mode == "hybrid");
@@ -254,7 +358,7 @@ index 6cd75e1..fbd93e2 100644
              }
              double pf_tps = (pf_s > 0.0) ? ((double)req_prompt.size() / pf_s) : 0.0;
              double dec_tps = (out.size() > 1 && dec_s > 0.0) ? ((double)(out.size() - 1) / dec_s) : 0.0;
-@@ -2244,7 +2276,7 @@ int main(int argc, char** argv) {
+@@ -2244,7 +2308,7 @@ int main(int argc, char** argv) {
          const auto& pr = prompts[pi];
          printf("=== PROMPT_IDX %zu (%zu tokens) ===\n", pi, pr.size());
          std::vector<int64_t> ns_out, df_out;
@@ -263,7 +367,7 @@ index 6cd75e1..fbd93e2 100644
              double pf_s = 0, dec_s = 0;
              ns_out = eng.generate_nospec(pr, max_new, stop_ids, pf_s, dec_s);
              double dec_tps = (ns_out.size() > 1) ? ((ns_out.size() - 1) / dec_s) : 0.0;
-@@ -2255,19 +2287,20 @@ int main(int argc, char** argv) {
+@@ -2255,19 +2319,20 @@ int main(int argc, char** argv) {
              for (size_t k = 0; k < ns_out.size(); ++k) printf("%s%lld", k ? "," : "", (long long)ns_out[k]);
              printf("\n");
          }

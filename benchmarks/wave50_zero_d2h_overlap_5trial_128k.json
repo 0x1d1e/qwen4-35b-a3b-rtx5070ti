@@ -1,0 +1,343 @@
+{
+  "schema": "qwen4.receipt.v2",
+  "wave": "50",
+  "date": "2026-12-08",
+  "notes": "W50 1-H2D StepIn (16B) + 0-D2H mapped GPU accept kernel k_df_pack_step_res inside mega-graph",
+  "engine": {
+    "binary": "engines/qwen4_fast/qwen4_fast_iq",
+    "mode": "dflash2",
+    "allocated_context": 131072,
+    "kv": "int4",
+    "dflash": "dflash2_q8.q4iq",
+    "patch_sha256": "60423b1f35dacd97"
+  },
+  "telemetry": {
+    "vram_before_mib": 995,
+    "vram_after_mib": 11956,
+    "proc_vram_mib": 10961,
+    "proc_vram_gib": 10.704,
+    "host_rss_mib": 12983.4,
+    "pcie_link": "Gen4 x16"
+  },
+  "parity_256": {
+    "prompt": "code_edit_1k",
+    "mode": "dflash2",
+    "tokens": 256,
+    "exact_match": true,
+    "sha256": "ac7e4816170ba623"
+  },
+  "workloads": {
+    "rust_1k": {
+      "prompt_tokens": 57,
+      "max_new": 1024,
+      "occupied_tokens": 1081,
+      "n_trials": 5,
+      "dec_tps": {
+        "median": 379.2,
+        "iqr": 0.2,
+        "min": 378.8,
+        "max": 379.6,
+        "stdev": 0.3,
+        "trials": [
+          379.0,
+          378.8,
+          379.6,
+          379.2,
+          379.2
+        ]
+      },
+      "wall_tps": {
+        "median": 375.07,
+        "iqr": 0.28,
+        "min": 374.76,
+        "max": 375.46,
+        "stdev": 0.28,
+        "trials": [
+          374.81,
+          374.76,
+          375.46,
+          375.07,
+          375.09
+        ]
+      },
+      "pf_tps": {
+        "median": 1781.2,
+        "iqr": 3.3,
+        "min": 1751.6,
+        "max": 1783.1,
+        "stdev": 13.36,
+        "trials": [
+          1751.6,
+          1783.1,
+          1782.0,
+          1781.2,
+          1778.7
+        ]
+      },
+      "ttft_ms": {
+        "median": 32.13,
+        "iqr": 0.04,
+        "min": 32.09,
+        "max": 32.66,
+        "stdev": 0.24,
+        "trials": [
+          32.66,
+          32.11,
+          32.09,
+          32.13,
+          32.15
+        ]
+      },
+      "avg_acc": {
+        "median": 4.19,
+        "iqr": 0.0,
+        "min": 4.19,
+        "max": 4.19,
+        "stdev": 0.0,
+        "trials": [
+          4.19,
+          4.19,
+          4.19,
+          4.19,
+          4.19
+        ]
+      },
+      "ms_per_cycle": {
+        "median": 11.04,
+        "iqr": 0.01,
+        "min": 11.03,
+        "max": 11.05,
+        "stdev": 0.01,
+        "trials": [
+          11.05,
+          11.05,
+          11.03,
+          11.04,
+          11.04
+        ]
+      },
+      "power_w": {
+        "median": 187.42,
+        "iqr": 0.81,
+        "min": 185.98,
+        "max": 187.84,
+        "stdev": 0.75,
+        "trials": [
+          185.98,
+          186.63,
+          187.42,
+          187.44,
+          187.84
+        ]
+      }
+    },
+    "code_edit_1k": {
+      "prompt_tokens": 124,
+      "max_new": 1024,
+      "occupied_tokens": 1148,
+      "n_trials": 5,
+      "dec_tps": {
+        "median": 422.2,
+        "iqr": 0.5,
+        "min": 421.3,
+        "max": 423.5,
+        "stdev": 0.8,
+        "trials": [
+          423.5,
+          422.2,
+          422.7,
+          422.2,
+          421.3
+        ]
+      },
+      "wall_tps": {
+        "median": 413.7,
+        "iqr": 0.65,
+        "min": 412.81,
+        "max": 415.01,
+        "stdev": 0.82,
+        "trials": [
+          415.01,
+          413.7,
+          414.24,
+          413.59,
+          412.81
+        ]
+      },
+      "pf_tps": {
+        "median": 2386.8,
+        "iqr": 15.3,
+        "min": 2360.3,
+        "max": 2391.8,
+        "stdev": 13.28,
+        "trials": [
+          2386.8,
+          2391.8,
+          2390.8,
+          2360.3,
+          2375.5
+        ]
+      },
+      "ttft_ms": {
+        "median": 52.09,
+        "iqr": 0.31,
+        "min": 51.97,
+        "max": 52.71,
+        "stdev": 0.31,
+        "trials": [
+          52.09,
+          51.97,
+          52.0,
+          52.71,
+          52.31
+        ]
+      },
+      "avg_acc": {
+        "median": 4.75,
+        "iqr": 0.0,
+        "min": 4.75,
+        "max": 4.75,
+        "stdev": 0.0,
+        "trials": [
+          4.75,
+          4.75,
+          4.75,
+          4.75,
+          4.75
+        ]
+      },
+      "ms_per_cycle": {
+        "median": 11.26,
+        "iqr": 0.01,
+        "min": 11.23,
+        "max": 11.29,
+        "stdev": 0.02,
+        "trials": [
+          11.23,
+          11.26,
+          11.25,
+          11.26,
+          11.29
+        ]
+      },
+      "power_w": {
+        "median": 187.71,
+        "iqr": 1.15,
+        "min": 186.57,
+        "max": 188.94,
+        "stdev": 0.93,
+        "trials": [
+          187.04,
+          188.94,
+          187.71,
+          186.57,
+          188.19
+        ]
+      }
+    },
+    "sustained_2k": {
+      "prompt_tokens": 69,
+      "max_new": 2048,
+      "occupied_tokens": 2117,
+      "n_trials": 5,
+      "dec_tps": {
+        "median": 358.1,
+        "iqr": 0.4,
+        "min": 357.9,
+        "max": 358.5,
+        "stdev": 0.26,
+        "trials": [
+          358.4,
+          358.5,
+          358.0,
+          357.9,
+          358.1
+        ]
+      },
+      "wall_tps": {
+        "median": 355.48,
+        "iqr": 0.31,
+        "min": 355.33,
+        "max": 355.95,
+        "stdev": 0.25,
+        "trials": [
+          355.77,
+          355.95,
+          355.46,
+          355.33,
+          355.48
+        ]
+      },
+      "pf_tps": {
+        "median": 1550.8,
+        "iqr": 11.4,
+        "min": 1543.4,
+        "max": 1567.9,
+        "stdev": 9.79,
+        "trials": [
+          1543.4,
+          1558.3,
+          1567.9,
+          1546.9,
+          1550.8
+        ]
+      },
+      "ttft_ms": {
+        "median": 44.61,
+        "iqr": 0.35,
+        "min": 44.13,
+        "max": 44.83,
+        "stdev": 0.28,
+        "trials": [
+          44.83,
+          44.4,
+          44.13,
+          44.75,
+          44.61
+        ]
+      },
+      "avg_acc": {
+        "median": 4.2,
+        "iqr": 0.0,
+        "min": 4.2,
+        "max": 4.2,
+        "stdev": 0.0,
+        "trials": [
+          4.2,
+          4.2,
+          4.2,
+          4.2,
+          4.2
+        ]
+      },
+      "ms_per_cycle": {
+        "median": 11.73,
+        "iqr": 0.01,
+        "min": 11.71,
+        "max": 11.73,
+        "stdev": 0.01,
+        "trials": [
+          11.72,
+          11.71,
+          11.73,
+          11.73,
+          11.73
+        ]
+      },
+      "power_w": {
+        "median": 181.85,
+        "iqr": 0.34,
+        "min": 181.23,
+        "max": 182.67,
+        "stdev": 0.52,
+        "trials": [
+          181.23,
+          181.73,
+          181.85,
+          182.07,
+          182.67
+        ]
+      }
+    }
+  }
+}

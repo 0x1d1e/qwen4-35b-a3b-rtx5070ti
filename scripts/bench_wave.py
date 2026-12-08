@@ -107,6 +107,7 @@ def main():
     ap.add_argument("--trials", type=int, default=5)
     ap.add_argument("--prompts", default="rust_1k,code_edit_1k,sustained_2k")
     ap.add_argument("--notes", default="")
+    ap.add_argument("--no-wy", action="store_true")
     args = ap.parse_args()
 
     tok = Tokenizer.from_file(str(TOK_DIR / "tokenizer.json"))

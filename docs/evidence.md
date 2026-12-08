@@ -18,6 +18,8 @@ Decode and wall tok/s below are shown as decode / wall. Each row comes from a si
 | Receipt / run | Allocated tokens | Rust | Code edit | Sustained | GPU delta (MiB / GiB) |
 |---|---:|---:|---:|---:|---:|
 | [W42](../benchmarks/wave42_qwen4_fast_sm120_moe_128k.json), DFlash2 Q8 | 131,072 | 380.4 / 376.2 | 424.5 / 415.9 | 359.9 / 357.3 | 10,961 / 10.70 |
+| [W50](../benchmarks/wave50_zero_d2h_overlap_5trial_128k.json), DFlash2 Q8 (5-trial med) | 131,072 | 379.2 / 375.1 | 422.2 / 413.7 | 358.1 / 355.5 | 10,961 / 10.70 |
+| [W53](../benchmarks/wave53_sub10g_64k_5trial.json), DFlash2 Q4, `pf=128` (5-trial med) | 65,536 | 382.5 / 378.3 | 420.5 / 412.0 | 349.7 / 347.2 | 10,271 / 10.03 |
 | W42, hybrid-copy | 131,072 | 374.3 / 370.2 | 411.0 / 402.8 | 353.3 / 350.8 | 10,961 / 10.70 (record-level) |
 | [W46](../benchmarks/wave46_qwen4_fast_256k.json), DFlash2 Q8 | 262,144 | — | 421.7 / 411.9 | — | 11,717 / 11.44 |
 | [W44](../benchmarks/wave44_qwen4_fast_sm120_l2arena_128k.json), L2 arena | 131,072 | 381.6 / 377.3 | 423.7 / 414.9 | 359.2 / 356.5 | 10,957 / 10.70 |
@@ -90,6 +92,9 @@ A compact index of the checked-in wave receipts. Rates are decode tok/s unless e
 | 46 | 256 Ki allocation and 248 Ki occupied retrieval | [JSON](../benchmarks/wave46_qwen4_fast_256k.json) |
 | 47 | Reproducibility manifest, 5-trial median/IQR baseline (`422.8` edit / `378.1` rust / `358.1` 2K, `IQR <= 0.6`), `O(1)` `serve.py` decoder, and `10/10` quality check (`488.4` HTTP wall on coding) | [Manifest](../benchmarks/reproducibility-manifest.json) · [5-Trial](../benchmarks/wave47_baseline_5trial_128k.json) · [Quality](../benchmarks/wave47_quality_check.json) |
 | 49 | 1D flattened persistent-CTA MoE (`280` GU / `560` Down on 70 SMs): `-10.0` edit / `-12.0` rust / `-7.9` 2K across 5 trials (0-diff pass, reverted to Wave 42 due to heterogeneous expert tail imbalance + inter-tile `__syncthreads()`) | [JSON](../benchmarks/wave49_persistent_moe_5trial_128k.json) |
+| 48 | Occupied-context sustained 1,024-token generation (`262,144` `int4` KV, `11.44 GiB`, 3 trials/depth): `8K` `258.7` (`13.22 ms/cyc`), `64K` `214.5` (`13.33 ms/cyc`), `128K` `195.6` (`13.50 ms/cyc`), `192K` `223.2` (`13.62 ms/cyc`), `248K` (`254,976` occ) `278.1` (`13.84 ms/cyc`, `pf 4,414 tok/s`, `TTFT 57.6 s`) | [JSON](../benchmarks/wave48_occupied_sustained_256k.json) |
+| 50 | Zero-D2H `cudaHostAllocMapped` GPU accept (`k_df_pack_step_res`) + contiguous 16 B `StepIn` + `reset_state()` pre-warmup UB fix (kept): `+1.1` `RUST_1K` (`379.2`), `-0.5 ms` TTFT, `5.6x` lower `SUSTAINED_2K` jitter (`stdev 0.26`), `256/256` 0-diff | [JSON](../benchmarks/wave50_zero_d2h_overlap_5trial_128k.json) |
+| 53 | Sub-10 GiB frontier without host expert spill (`10,240/10,240` VRAM experts, `DFlash2 Q4_0`, `64K` `int4` KV): `10,271 MiB` (`10.030 GiB`) at `pf=128` (`382.5` `RUST_1K`, `420.5` `CODE_EDIT_1K`, `256/256` 0-diff); `10,243 MiB` (`10.003 GiB`) at `pf=64`; `<64K` (`48K`/`32K`) rejected due to upstream `B<64` prefill/acc regression | [JSON](../benchmarks/wave53_sub10g_64k_5trial.json) |
 
 Additional records: [L4 quantization plan](../benchmarks/l4_lightcone_quant_plan.json) is an analyzer output/projection rather than measured accuracy; [quality prompts](../benchmarks/quality/prompts.json) are test inputs rather than results; [machine manifest](../benchmarks/machine-manifest.json) is a host snapshot. The repository has no separate Wave 27 receipt or individual Wave 33–37 JSONs in this snapshot.
 
