@@ -36,6 +36,10 @@
 #include <utility>
 #include <fstream>
 
+static const bool g_cyc_prof = std::getenv("LLAMA_CYCLE_PROFILE") != nullptr;
+static int64_t g_cp_n = 0, g_cp_last = 0;
+static double g_cp_draft = 0, g_cp_tgt = 0, g_cp_proc = 0, g_cp_verify = 0, g_cp_tot = 0;
+
 // fix problem with std::min and std::max
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -3905,11 +3909,27 @@ private:
             }
         });
 
-        // generate the actual drafts (if any)
+        if (g_cyc_prof && !drafting.empty()) {
+            const int64_t now = ggml_time_us();
+            if (g_cp_last > 0) {
+                g_cp_tot += (now - g_cp_last);
+                g_cp_n++;
+                if (g_cp_n % 100 == 0) {
+                    const double inv = 1.0 / (g_cp_n * 1000.0);
+                    const double tot = g_cp_tot * inv;
+                    const double sum = (g_cp_draft + g_cp_tgt + g_cp_proc + g_cp_verify) * inv;
+                    fprintf(stderr, "[CYCLE_PROF] n=%lld total=%.2fms | draft=%.2fms tgt_decode=%.2fms spec_proc=%.2fms verify_sample=%.2fms other_glue=%.2fms\n",
+                            (long long) g_cp_n, tot, g_cp_draft*inv, g_cp_tgt*inv, g_cp_proc*inv, g_cp_verify*inv, tot - sum);
+                }
+            }
+            g_cp_last = now;
+        }
         if (!drafting.empty()) {
+            const int64_t t0 = g_cyc_prof ? ggml_time_us() : 0;
             queue_tasks.yield_to_queue([&]() {
                 common_speculative_draft(spec.get());
             });
+            if (g_cyc_prof) g_cp_draft += (ggml_time_us() - t0);
         }
 
         // make checkpoints if needed
@@ -4666,7 +4686,9 @@ private:
         // note: the sync is done here too, so that the wait is also covered by the yield
         int ret = 0;
         queue_tasks.yield_to_queue([&]() {
+            const int64_t t0_t = g_cyc_prof ? ggml_time_us() : 0;
             ret = llama_process(ctx_tgt, LLAMA_PROCESS_TYPE_DECODE, batch.view.get());
+            if (g_cyc_prof) g_cp_tgt += (ggml_time_us() - t0_t);
             if (ret == 0 && has_output) {
                 llama_synchronize(ctx_tgt);
             }
@@ -4730,9 +4752,11 @@ private:
         //       ref: https://github.com/ggml-org/llama.cpp/pull/22728#issuecomment-4400925384
         if (spec) {
             bool ok = true;
+            const int64_t t0_p = g_cyc_prof ? ggml_time_us() : 0;
             queue_tasks.yield_to_queue([&]() {
                 ok = common_speculative_process(spec.get(), batch.view);
             });
+            if (g_cyc_prof) g_cp_proc += (ggml_time_us() - t0_p);
 
             if (!ok) {
                 SRV_ERR("%s", "failed to process speculative batch\n");
@@ -4927,7 +4951,9 @@ private:
                 } else if (use_rejection) {
                     accepted = common_sampler_sample_and_accept_n_rejection(slot.smpl.get(), slot.ctx_tgt, spec_i_batch, slot.spec_draft, slot.spec_draft_q);
                 } else {
+                    const int64_t t0_v = g_cyc_prof ? ggml_time_us() : 0;
                     accepted = common_sampler_sample_and_accept_n(slot.smpl.get(), slot.ctx_tgt, spec_i_batch, slot.spec_draft);
+                    if (g_cyc_prof) g_cp_verify += (ggml_time_us() - t0_v);
                 }
 
                 GGML_ASSERT(accepted.size() >= 1);

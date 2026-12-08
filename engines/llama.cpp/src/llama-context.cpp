@@ -1916,10 +1916,15 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
     // in order to correctly reuse a graph, it's full topology has to be uniquely determined by these parameters
     const auto gparams = graph_params(res, ubatch, mctx, gtype);
 
+    static const bool ub_prof = std::getenv("LLAMA_UBATCH_PROFILE") != nullptr;
+    static const bool bypass_sched = std::getenv("LLAMA_BYPASS_SCHED") != nullptr;
+    const int64_t t_ub0 = ub_prof ? ggml_time_us() : 0;
+    bool graph_was_reused = false;
     if (!graph_reuse_disable && gf_res_prev_active == res && res->can_reuse(gparams)) {
         //LLAMA_LOG_DEBUG("%s: reusing previous graph\n", __func__);
 
         n_reused++;
+        graph_was_reused = true;
     } else {
         gf_res_prev_active = nullptr;
         res->reset();
@@ -1948,17 +1953,33 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
         gf_res_prev_active = res;
     }
 
+    const int64_t t_ub1 = ub_prof ? ggml_time_us() : 0;
     // set the input data for the input tensors
     {
-        //const auto t_start_us = ggml_time_us();
-
-        // FIXME this call causes a crash if any model inputs were not used in the graph and were therefore not allocated
         res->set_inputs(&ubatch);
-
-        //LLAMA_LOG_INFO("graph set inputs time: %.3f ms\n", (ggml_time_us() - t_start_us)/1000.0);
     }
+    const int64_t t_ub2 = ub_prof ? ggml_time_us() : 0;
 
-    const auto status = graph_compute(res->get_gf(), ubatch.n_tokens > 1);
+    ggml_status status = GGML_STATUS_SUCCESS;
+    const bool can_bypass = false && bypass_sched && graph_was_reused &&
+        ggml_backend_sched_get_n_splits(sched.get()) == 1 &&
+        !backends.empty() && cparams.kv_resident_cells == 0 &&
+        cparams.cb_eval == nullptr;
+    if (can_bypass) {
+        status = ggml_backend_graph_compute_async(backends[0].get(), res->get_gf());
+    } else {
+        status = graph_compute(res->get_gf(), ubatch.n_tokens > 1);
+    }
+    if (ub_prof && model.arch != LLM_ARCH_DFLASH) {
+        const int64_t t_ub3 = ggml_time_us();
+        static int64_t ub_n = 0, s_bld = 0, s_inp = 0, s_cmp = 0, s_byp = 0;
+        ub_n++; s_bld += (t_ub1 - t_ub0); s_inp += (t_ub2 - t_ub1); s_cmp += (t_ub3 - t_ub2);
+        if (can_bypass) s_byp++;
+        if (ub_n % 100 == 0) {
+            fprintf(stderr, "[UBATCH_TGT] n=%lld bypass=%lld | build=%.3fms set_inp=%.3fms compute_async=%.3fms\n",
+                    (long long) ub_n, (long long) s_byp, (s_bld/1000.0)/ub_n, (s_inp/1000.0)/ub_n, (s_cmp/1000.0)/ub_n);
+        }
+    }
     if (status != GGML_STATUS_SUCCESS) {
         LLAMA_LOG_ERROR("%s: failed to compute graph, compute status: %d\n", __func__, status);
         ret = status;

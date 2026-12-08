@@ -593,8 +593,9 @@ void mul_mat_f_cuda(
     }
 
     int split_k = 1;
+    static const bool allow_split_k = (getenv("GGML_CUDA_MMF_SPLIT_K") != nullptr && atoi(getenv("GGML_CUDA_MMF_SPLIT_K")) != 0);
     if constexpr (rows_per_block == MMF_ROWS_PER_BLOCK_SMALL) {
-        if (!ids_data && nsamples_dst == 1 && nchannels_dst == 1 && stride_col_dst == nrows_x &&
+        if (allow_split_k && !ids_data && nsamples_dst == 1 && nchannels_dst == 1 && stride_col_dst == nrows_x &&
             nrows_x <= 64 && ncols_x >= 1024 && nwarps_best >= 4) {
             split_k = 4;
             nwarps_best = 2;
