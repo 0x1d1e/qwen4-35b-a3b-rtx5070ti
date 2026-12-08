@@ -1,0 +1,45 @@
+{
+  "wave": "43",
+  "date": "2026-12-08",
+  "model": "GSQ-RCO-Sub10G-MTP (BF16 UVA uint4 embed) + DFlash2 Q8_0 (Wave 43 q8_1_reg hoist + L2 limit)",
+  "changes": [
+    "q8_1_reg register hoisting across 4 rows x (gate+up) for m=1,2 and (gate+up) for m=3,4 in k_moe_gu_silu_q8_grouped_v2",
+    "q8_1_reg register hoisting across RPHW rows for m<=4 in k_moe_down_grouped_mr",
+    "cudaLimitPersistingL2CacheSize 16 MiB"
+  ],
+  "context": 131072,
+  "kv": "int4",
+  "vram_before_mib": 995,
+  "vram_after_mib": 11956,
+  "proc_vram_mib": 10961,
+  "proc_vram_gib": 10.7,
+  "parity_256": {
+    "dflash2_vs_nospec": "256/256 exact match (0-DIFF PASS)"
+  },
+  "runs": {
+    "rust_1k_dflash2": {
+      "n_tok": 1024,
+      "pf_tps": 1712.2,
+      "dec_tps": 377.6,
+      "wall_tps": 373.4,
+      "avg_acc": 4.187,
+      "power_w": 185.69
+    },
+    "code_edit_1k_dflash2": {
+      "n_tok": 1024,
+      "pf_tps": 2315.1,
+      "dec_tps": 421.8,
+      "wall_tps": 413.1,
+      "avg_acc": 4.755,
+      "power_w": 182.82
+    },
+    "sustained_2k_dflash2": {
+      "n_tok": 2048,
+      "pf_tps": 1536.2,
+      "dec_tps": 358.7,
+      "wall_tps": 356.1,
+      "avg_acc": 4.2,
+      "power_w": 175.96
+    }
+  }
+}

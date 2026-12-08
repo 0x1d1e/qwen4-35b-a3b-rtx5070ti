@@ -114,6 +114,7 @@ Every intervention below was implemented or audited against hardware/model metad
 | `b=12` 2-slot graph + `LLAMA_SUFFIX_EXTEND=1` (`llama.cpp`) | `-140.8 tok/s` (`56.23 ms/cyc`), parity fail | `b=12 > MMVQ_MAX_BATCH_SIZE (8)` drops `IQ1_M` to `F16+cuBLAS` + 35 graph reallocs |
 | `T=10` / `T=12` or tree verify (`qwen4_fast_iq`) | Rejected on audit (`+13–32%` est. cycle) | `B > 8` trips `BT=1 -> BT=2` MMA tile cliff + OOD DFlash2 slots `8..11`; tree breaks linear GDN rollback (`+60 MiB`/branch) |
 | Bidirectional `k_df_attn_q8` + `8192` ring (`qwen4_fast_iq`) | Reverted (Wave 41) | `dflash2-Qwen4-35B-A3B-Q8_0.gguf` explicitly trains with `dflash.attention.causal = True` and `sliding_window = 2048` |
+| `q8_1_reg` hoisting in 8-warp SMEM MoE (`qwen4_fast_iq`, Wave 43) | `-2.7 tok/s` (`421.8` vs `424.5`), 0-diff pass | `s_x` is already in SMEM on 256-thr CTAs; extra `q8_1_reg` pressure lowers SM occupancy (reverted) |
 | `hybrid-copy` 5-gram bypass on non-verbatim prompts (`qwen4_fast_iq`) | `-13.5 tok/s` on `CODE_EDIT_1K` (`411.0` vs `424.5`) | False 5-gram hits (`avg_acc=4.544`) trail DFlash2 (`4.755`) unless prompt contains long verbatim edit spans (kept opt-in via `--mode hybrid-copy`) |
 | `Q8_0` multi-col `MMVQ` fusion (`fusion.cu`) | `+6.95 ms` `pp8` regression (`10.88 -> 17.83 ms`) | Register spill at `ncols_dst=8` |
 | 2-stream `MoE \|\| shexp` (`CONCURRENT_FFN=1`) | Parity fail, net-flat latency | `ggml_cuda_pool` scratch buffer aliasing across streams |
@@ -139,7 +140,7 @@ All parity runs execute at `temp=0` against non-speculative (`nospec`) target de
 
 ## 6. Open Questions Toward 500 TPS
 
-1. **`y_q8_1` register hoisting + 48 MiB L2 persistence inside `qwen4_fast_iq`:** `k_moe_gu_silu_q8_grouped_v2` and `k_moe_down_grouped_mr` still reload `block_q8_1` and recompute `IQ1_M` `sumy` per row. Hoisting `q8_1_reg` once per `kbx` across `gate+up` + `RPHW` rows and pinning scratch/LUTs in the 5070 Ti's `48 MiB` L2 (`cudaAccessPolicyWindow`) is the clearest path from `424.5` toward `460–480+ tok/s`.
+1. **Breaking past `424.5` toward `500 tok/s`:** With `q8_1_reg` hoisting falsified on SMEM-staged 8-warp CTAs (`-2.7 tok/s`, Wave 43), the remaining cycle-time headroom inside `qwen4_fast_iq`'s `11.20 ms` effective cycle (`CODE_EDIT_1K`) lies in (a) contiguous scratch arena + `cudaAccessPolicyWindow` streaming bypass on the 48 MiB L2 so 10 GiB of MoE weights never evict activations/LUTs, (b) eliminating dead CTAs in `k_moe_gu_silu_q8_grouped_v2` / `k_moe_down_grouped_mr` via dynamic `n_active` work-list dispatch, and (c) overlapping host `commit` / `embed_tokens` gather with the next draft pass.
 2. **Occupied-context NIAH at 128K / 256K:** Extend occupied-context needle verification beyond the currently verified 64K horizon on both `qwen4_fast_iq` (`int4` KV) and `llama.cpp` (`q4_0` KV).
 
 ---
@@ -150,6 +151,7 @@ Raw JSON receipts live in [`benchmarks/`](../benchmarks/).
 
 | Wave / Commit | Configuration | Ctx | `RUST_1K` (Wall) | `CODE_EDIT_1K` (Wall) | `SUSTAINED_2K` (Wall) | Process VRAM | Power | Evidence |
 |---|---|---:|---:|---:|---:|---:|---:|---|
+| Wave 43 | `qwen4_fast_iq` `q8_1_reg` hoist test (reverted to Wave 42) | 128K | 377.6 (373.4) | 421.8 (413.1) | 358.7 (356.1) | 10.70 GiB (`10,961 MiB`) | 182.8 W | `wave43_qwen4_fast_sm120_reghoist_128k.json` |
 | **Wave 42** | **`qwen4_fast_iq` SM 12.0** (`Sub10G-MTP`, 8-warp MoE + `RPHW=4/2`, `PinnedStepIO`, `uint4` UVA, `lm_parts=490`, DFlash2 `Q8_0`) | 128K | **380.4** (376.2) | **424.5** (415.9) | **359.9** (357.3) | **10.70 GiB** (`10,961 MiB`) | 185.0 W | `wave42_qwen4_fast_sm120_moe_128k.json` |
 | Wave 41 | `qwen4_fast_iq` (`PinnedStepIO`, `uint4` UVA, zero-copy GDN, `lm_parts=490`, `sm_120a`, bidir test) | 128K | 369.1 (364.6) | 413.7 (405.3) | 215.2 (214.3) | 10.73 GiB (`10,991 MiB`) | 189.9 W | `wave41_qwen4_fast_sm120_bidir_128k.json` |
 | Wave 40 (`94e7d84`) | `qwen4_fast_iq` + `IQ1_S` fix (`Sub10G-MTP`, `BF16` UVA `embed`, DFlash2 `Q8_0`, `int4` KV) | 128K | 364.0 (360.0) | 406.8 (399.0) | 296.2 (294.4) | 10.70 GiB (`10,961 MiB`) | 189.2 W | `wave40_qwen4_fast_sub10g_dfq8_128k.json` |
