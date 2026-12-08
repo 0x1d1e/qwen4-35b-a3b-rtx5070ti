@@ -1442,7 +1442,7 @@ struct ggml_tensor * llama_model_loader::create_tensor(
                     scale_meta = &user_scale_meta;
                 }
             }
-            if (!scale_meta && ggml_needs_scale(t_meta->type)) {
+            if (!scale_meta && ggml_needs_scale(t_meta->type) && t_meta->type != GGML_TYPE_NVFP4) {
                 throw std::runtime_error(format("tensor '%s' of type %s requires a weight scale, but '%s' is missing; re-convert the model",
                     tn.str().c_str(), ggml_type_name(t_meta->type), scale_name.c_str()));
             }
@@ -1662,7 +1662,7 @@ void llama_model_loader::done_getting_tensors(bool partial) const {
                 scale_name.resize(scale_name.size() - 7);
             }
             scale_name += ".scale";
-            if (!created.count(scale_name)) {
+            if (!created.count(scale_name) && t->type != GGML_TYPE_NVFP4) {
                 throw std::runtime_error(format("tensor '%s' of type %s requires a weight scale, but '%s' is missing or not used by this architecture; re-convert the model",
                     ggml_get_name(t), ggml_type_name(t->type), scale_name.c_str()));
             }
