@@ -1,0 +1,210 @@
+{
+  "schema": "qwen4.sm120a_audit.v1",
+  "wave": "52",
+  "date": "2026-12-08",
+  "hardware": {
+    "gpu": "NVIDIA GeForce RTX 5070 Ti",
+    "arch": "sm_120a",
+    "sms": 70,
+    "peak_gddr7_gbps": 896.0,
+    "l2_mib": 48,
+    "tdp_w": 300
+  },
+  "ptxas_audit": {
+    "total_kernels_compiled": 651,
+    "kernels_with_stack_or_spill": 19,
+    "top_spills": [
+      {
+        "name": "_ZN4q4iq21k_moe_down_grouped_mrILi29ELi4EEEvPKPKhPKiS6_S6_S6_S6_PKfPKNS_10block_q8_1EPfmm",
+        "regs": 128,
+        "smem": 0,
+        "spill_st": 284,
+        "spill_ld": 480,
+        "frame": 280
+      },
+      {
+        "name": "_ZN4q4iq21k_moe_down_grouped_mrILi17ELi4EEEvPKPKhPKiS6_S6_S6_S6_PKfPKNS_10block_q8_1EPfmm",
+        "regs": 128,
+        "smem": 0,
+        "spill_st": 48,
+        "spill_ld": 48,
+        "frame": 48
+      },
+      {
+        "name": "_ZN4q4iq24k_moe_gu_silu_s8tc_pf_wlILi18EEEvPKPKhPKiS6_S6_S6_S6_PKNS_10block_q8_1EPS7_mm",
+        "regs": 64,
+        "smem": 18944,
+        "spill_st": 24,
+        "spill_ld": 32,
+        "frame": 16
+      },
+      {
+        "name": "_ZN4q4iq21k_moe_down_grouped_mrILi19ELi4EEEvPKPKhPKiS6_S6_S6_S6_PKfPKNS_10block_q8_1EPfmm",
+        "regs": 128,
+        "smem": 0,
+        "spill_st": 16,
+        "spill_ld": 16,
+        "frame": 16
+      },
+      {
+        "name": "_ZN4q4iq26k_gdn_conv_commit_all30_iqEPKPfS2_i",
+        "regs": 36,
+        "smem": 0,
+        "spill_st": 0,
+        "spill_ld": 0,
+        "frame": 48
+      },
+      {
+        "name": "_ZN4q4iq22k_lmhead_packed_argmaxILi14ELi2EEEvPKhPKNS_10block_q8_1EPfPii",
+        "regs": 56,
+        "smem": 256,
+        "spill_st": 12,
+        "spill_ld": 20,
+        "frame": 8
+      },
+      {
+        "name": "_ZN4q4iq21k_moe_down_grouped_mrILi21ELi2EEEvPKPKhPKiS6_S6_S6_S6_PKfPKNS_10block_q8_1EPfmm",
+        "regs": 128,
+        "smem": 0,
+        "spill_st": 12,
+        "spill_ld": 12,
+        "frame": 16
+      },
+      {
+        "name": "_ZN4q4iq25k_ple_dilated_conv_add_iqEP13__nv_bfloat16PKS0_S3_S3_S1_ii",
+        "regs": 36,
+        "smem": 0,
+        "spill_st": 0,
+        "spill_ld": 0,
+        "frame": 40
+      },
+      {
+        "name": "_ZN4q4iq21k_moe_down_s8tc_pf_wlILi16EEEvPKPKhPKiS6_S6_S6_S6_S6_PKfPKNS_10block_q8_1EPfmm",
+        "regs": 48,
+        "smem": 18944,
+        "spill_st": 8,
+        "spill_ld": 8,
+        "frame": 8
+      },
+      {
+        "name": "_ZN4q4iq24k_moe_gu_silu_s8tc_pf_wlILi22EEEvPKPKhPKiS6_S6_S6_S6_PKNS_10block_q8_1EPS7_mm",
+        "regs": 80,
+        "smem": 20096,
+        "spill_st": 4,
+        "spill_ld": 12,
+        "frame": 8
+      }
+    ],
+    "top_register_kernels": [
+      {
+        "name": "_ZN4q4iq19k_moe_gu_silu_q8_pfILi29EEEvPKPKhPKiS6_S6_S6_PKNS_10block_q8_1EPS7_mm",
+        "regs": 251,
+        "smem": 19456,
+        "spill_st": 0,
+        "spill_ld": 0,
+        "frame": 0
+      },
+      {
+        "name": "_ZN4q4iq19k_moe_gu_silu_q8_pfILi21EEEvPKPKhPKiS6_S6_S6_PKNS_10block_q8_1EPS7_mm",
+        "regs": 240,
+        "smem": 19456,
+        "spill_st": 0,
+        "spill_ld": 0,
+        "frame": 0
+      },
+      {
+        "name": "_ZN4q4iq19k_moe_gu_silu_q8_pfILi13EEEvPKPKhPKiS6_S6_S6_PKNS_10block_q8_1EPS7_mm",
+        "regs": 227,
+        "smem": 19456,
+        "spill_st": 0,
+        "spill_ld": 0,
+        "frame": 0
+      },
+      {
+        "name": "_ZN4q4iq22k_lmhead_packed_argmaxILi14ELi8EEEvPKhPKNS_10block_q8_1EPfPii",
+        "regs": 200,
+        "smem": 256,
+        "spill_st": 0,
+        "spill_ld": 0,
+        "frame": 0
+      },
+      {
+        "name": "_ZN4q4iq22k_lmhead_packed_argmaxILi13ELi8EEEvPKhPKNS_10block_q8_1EPfPii",
+        "regs": 190,
+        "smem": 256,
+        "spill_st": 0,
+        "spill_ld": 0,
+        "frame": 0
+      },
+      {
+        "name": "_ZN4q4iq19k_moe_gu_silu_q8_pfILi14EEEvPKPKhPKiS6_S6_S6_PKNS_10block_q8_1EPS7_mm",
+        "regs": 180,
+        "smem": 19456,
+        "spill_st": 0,
+        "spill_ld": 0,
+        "frame": 0
+      },
+      {
+        "name": "_ZN4q4iq19k_moe_gu_silu_q8_pfILi19EEEvPKPKhPKiS6_S6_S6_PKNS_10block_q8_1EPS7_mm",
+        "regs": 151,
+        "smem": 19456,
+        "spill_st": 0,
+        "spill_ld": 0,
+        "frame": 0
+      },
+      {
+        "name": "_ZN4q4iq22k_lmhead_packed_argmaxILi12ELi8EEEvPKhPKNS_10block_q8_1EPfPii",
+        "regs": 128,
+        "smem": 256,
+        "spill_st": 0,
+        "spill_ld": 0,
+        "frame": 0
+      },
+      {
+        "name": "_ZN4q4iq22k_lmhead_packed_argmaxILi23ELi8EEEvPKhPKNS_10block_q8_1EPfPii",
+        "regs": 128,
+        "smem": 256,
+        "spill_st": 0,
+        "spill_ld": 0,
+        "frame": 0
+      },
+      {
+        "name": "_ZN4q4iq22k_lmhead_packed_argmaxILi2ELi8EEEvPKhPKNS_10block_q8_1EPfPii",
+        "regs": 128,
+        "smem": 256,
+        "spill_st": 0,
+        "spill_ld": 0,
+        "frame": 0
+      }
+    ]
+  },
+  "profile_step_ms": {
+    "t1_dense_graph_ms": 6.967,
+    "t8_verify_graph_ms": 7.253,
+    "t16_verify_graph_ms": 10.517,
+    "dflash2_draft_graph_ms": 1.276,
+    "df_verify_mega_graph_ms": 9.378,
+    "commit_acc5_graph_ms": 0.472
+  },
+  "w52a_spill_elimination_ablation": {
+    "change": "__launch_bounds__(128, 4) -> __launch_bounds__(128, 3) on k_moe_down_grouped_mr",
+    "ptxas_effect": "Eliminated 280B stack / 284B st / 480B ld spills on IQ1_S; registers 128 -> 168; SM occupancy 33% (512 thr/SM) -> 25% (384 thr/SM)",
+    "t1_dense_graph_ms": 6.616,
+    "df_verify_mega_graph_ms": 9.613,
+    "rust_1k_dec_tps": 372.8,
+    "code_edit_1k_dec_tps": 416.0,
+    "sustained_2k_dec_tps": 353.8,
+    "parity_256": {
+      "exact_match": true,
+      "sha256": "ac7e4816170ba623"
+    },
+    "verdict": "REJECTED (-6.4 rust_1k, -6.2 code_edit_1k, -4.3 sustained_2k vs W50)"
+  },
+  "bandwidth_and_geometry_model": {
+    "expected_unique_experts_per_layer_t8": 57.4,
+    "expected_total_active_experts_40layers_t8": 2296,
+    "approx_dram_read_gb_t8_verify": 3.53,
+    "theoretical_dram_floor_ms_896gbps": 3.94,
+    "practical_dram_floor_ms_780gbps": 4.53
+  }
+}

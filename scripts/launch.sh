@@ -23,7 +23,7 @@ MAX_SEQ="${MAX_SEQ:-131072}"
 ENGINE_CMD="$Q4F_DIR/qwen4_fast_iq --model $Q4F_MODELS/sub10g.q4iq --ple-gguf $PLE_GGUF --dflash $Q4F_MODELS/dflash2_q8.q4iq --max-seq $MAX_SEQ --kv int4 --serve-stdin"
 
 exec env PYTHONNOUSERSITE=1 "$PY_BIN" "$Q4F_DIR/tools/serve.py" \
-  --host 127.0.0.1 --port "${PORT:-8080}" \
+  --host 0.0.0.0 --port "${PORT:-8080}" \
   --tokenizer "$Q4F_MODELS/tokenizer-compat" \
   --mode dflash2 --model-id qwen4 \
   --engine-cmd "$ENGINE_CMD" "$@"
