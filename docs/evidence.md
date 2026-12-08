@@ -20,6 +20,8 @@ Decode and wall tok/s below are shown as decode / wall. Each row comes from a si
 | [W42](../benchmarks/wave42_qwen4_fast_sm120_moe_128k.json), DFlash2 Q8 | 131,072 | 380.4 / 376.2 | 424.5 / 415.9 | 359.9 / 357.3 | 10,961 / 10.70 |
 | [W50](../benchmarks/wave50_zero_d2h_overlap_5trial_128k.json), DFlash2 Q8 (5-trial med) | 131,072 | 379.2 / 375.1 | 422.2 / 413.7 | 358.1 / 355.5 | 10,961 / 10.70 |
 | [W53](../benchmarks/wave53_sub10g_64k_5trial.json), DFlash2 Q4, `pf=128` (5-trial med) | 65,536 | 382.5 / 378.3 | 420.5 / 412.0 | 349.7 / 347.2 | 10,271 / 10.03 |
+| [W51](../benchmarks/wave51_adaptive_spec_5trial_128k.json), `hybrid-copy` (5-trial med) | 131,072 | 372.3 / 368.3 | 410.2 / 402.1 | 353.0 / 350.5 | 10,961 / 10.70 |
+| [W54](../benchmarks/wave54_llamacpp_5trial_128k.json), llama.cpp SM120a all-MMQ (5-trial med) | 131,072 | 207.3 / 200.8 | 282.0 / 262.7 | 170.0* / 155.1* | 11,905 / 11.63 |
 | W42, hybrid-copy | 131,072 | 374.3 / 370.2 | 411.0 / 402.8 | 353.3 / 350.8 | 10,961 / 10.70 (record-level) |
 | [W46](../benchmarks/wave46_qwen4_fast_256k.json), DFlash2 Q8 | 262,144 | — | 421.7 / 411.9 | — | 11,717 / 11.44 |
 | [W44](../benchmarks/wave44_qwen4_fast_sm120_l2arena_128k.json), L2 arena | 131,072 | 381.6 / 377.3 | 423.7 / 414.9 | 359.2 / 356.5 | 10,957 / 10.70 |
