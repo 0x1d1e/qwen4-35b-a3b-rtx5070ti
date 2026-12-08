@@ -1,0 +1,44 @@
+{
+  "wave": "44",
+  "date": "2026-12-08",
+  "model": "GSQ-RCO-Sub10G-MTP (BF16 UVA uint4 embed) + DFlash2 Q8_0 (Wave 44 L2 persistence arena)",
+  "changes": [
+    "Contiguous d_l2_arena (~8.6 MiB) for hot verify/MoE q8_1 + routing + lm_head scratch",
+    "cudaLimitPersistingL2CacheSize 16 MiB + cudaStreamAttributeAccessPolicyWindow (hitProp=Persisting, missProp=Streaming)"
+  ],
+  "context": 131072,
+  "kv": "int4",
+  "vram_before_mib": 995,
+  "vram_after_mib": 11952,
+  "proc_vram_mib": 10957,
+  "proc_vram_gib": 10.7,
+  "parity_256": {
+    "dflash2_vs_nospec": "256/256 exact match (0-DIFF PASS)"
+  },
+  "runs": {
+    "rust_1k_dflash2": {
+      "n_tok": 1024,
+      "pf_tps": 1712.9,
+      "dec_tps": 381.6,
+      "wall_tps": 377.3,
+      "avg_acc": 4.187,
+      "power_w": 186.73
+    },
+    "code_edit_1k_dflash2": {
+      "n_tok": 1024,
+      "pf_tps": 2304.1,
+      "dec_tps": 423.7,
+      "wall_tps": 414.9,
+      "avg_acc": 4.755,
+      "power_w": 184.98
+    },
+    "sustained_2k_dflash2": {
+      "n_tok": 2048,
+      "pf_tps": 1531.0,
+      "dec_tps": 359.2,
+      "wall_tps": 356.5,
+      "avg_acc": 4.2,
+      "power_w": 179.06
+    }
+  }
+}
