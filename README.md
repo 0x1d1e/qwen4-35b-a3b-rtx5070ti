@@ -19,7 +19,7 @@ Dedicated **Qwen4-35B-A3B** inference runtime, quantization pipeline, and benchm
 | **Strata `0.1.75.1`** (`Q4_K_M`, `--spec 2` MTP, `int8` KV) | 16K | 123.70 (97.54) | 140.30 (105.90) | 15,184 MiB (~13.6 GiB) | 175 W | Reference competitor |
 | **Centurion `Q4_K_M` baseline** (no draft, `-ncmoe 40`) | 128K | 71.01 | 69.48 | 15,509 MiB (~13.9 GiB) | 125 W | Baseline llama.cpp |
 | **Kinetic `0.1.1` (`cuda`)** | — | — | — | — | — | Fails on split Q4_K_M (`missing per_layer_token_embd.weight`); >60s timeout on single-file NVFP4-Q2K |
-| **Basalt `v0.7.1` (prebuilt Linux x64)** | — | — | — | — | — | Blocked on this host: links `libcudart.so.13` (host has CUDA 12.9) |
+| **Basalt `v0.7.1` (prebuilt Linux x64)** | — | — | — | — | — | Verified runnable via `uv` CUDA 13 runtime shim (`/tmp/cu13` -> `nvidia-cuda-runtime`/`nvidia-cublas`); requires 32.02 GiB `.basalt` pack |
 
 ## Key SM 12.0 Engineering Wins
 
