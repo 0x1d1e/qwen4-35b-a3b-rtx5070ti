@@ -3004,18 +3004,29 @@ static void ggml_backend_cuda_set_tensor_async_copy_stream(ggml_backend_t backen
 }
 
 static void ggml_backend_cuda_moe_h2d_mark(ggml_backend_t backend, bool has_copies) {
+    if (!has_copies) {
+        return;
+    }
     ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
     cudaStream_t cs = cuda_ctx->copy_stream();
-    if (has_copies) {
-        CUDA_CHECK(cudaEventRecord(cuda_ctx->moe_h2d_event, cs));
-    }
+    CUDA_CHECK(cudaEventRecord(cuda_ctx->moe_h2d_event, cs));
 #if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && CUDART_VERSION >= 11010
     cuda_ctx->moe_h2d_wait_armed = true;
 #else
-    if (has_copies) {
-        CUDA_CHECK(cudaStreamWaitEvent(cuda_ctx->stream(), cuda_ctx->moe_h2d_event, 0));
-    }
+    CUDA_CHECK(cudaStreamWaitEvent(cuda_ctx->stream(), cuda_ctx->moe_h2d_event, 0));
 #endif
+}
+
+static void ggml_backend_cuda_sync_compute_stream(ggml_backend_t backend) {
+    ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
+    CUDA_CHECK(cudaStreamSynchronize(cuda_ctx->stream()));
+}
+
+static void ggml_backend_cuda_sync_copy_stream(ggml_backend_t backend) {
+    ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
+    if (cuda_ctx->moe_copy_stream != nullptr) {
+        CUDA_CHECK(cudaStreamSynchronize(cuda_ctx->moe_copy_stream));
+    }
 }
 
 static void ggml_backend_cuda_get_tensor_async(ggml_backend_t backend, const ggml_tensor * tensor, void * data, size_t offset, size_t size) {
@@ -3690,6 +3701,12 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
     }
 
     if (use_cuda_graph && !cuda_graph_update_required) {
+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && CUDART_VERSION >= 11010
+        if (cuda_ctx->moe_h2d_wait_armed) {
+            CUDA_CHECK(cudaStreamWaitEvent(cuda_ctx->stream(), cuda_ctx->moe_h2d_event, 0));
+            cuda_ctx->moe_h2d_wait_armed = false;
+        }
+#endif
         // the chunks were launched during capture, otherwise launch them here
         for (cudaGraphExec_t instance : graph->instances) {
             CUDA_CHECK(cudaGraphLaunch(instance, cuda_ctx->stream()));
@@ -3782,9 +3799,7 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend, 
 
 #if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && CUDART_VERSION >= 11010
     if (cuda_ctx->moe_h2d_wait_armed) {
-        if (!use_cuda_graph || cuda_graph_update_required) {
-            CUDA_CHECK(cudaStreamWaitEvent(cuda_ctx->stream(), cuda_ctx->moe_h2d_event, 0));
-        }
+        CUDA_CHECK(cudaStreamWaitEvent(cuda_ctx->stream(), cuda_ctx->moe_h2d_event, 0));
         cuda_ctx->moe_h2d_wait_armed = false;
     }
 #endif
@@ -5087,6 +5102,12 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
     }
     if (strcmp(name, "ggml_backend_cuda_moe_h2d_mark") == 0) {
         return (void *)ggml_backend_cuda_moe_h2d_mark;
+    }
+    if (strcmp(name, "ggml_backend_cuda_sync_compute_stream") == 0) {
+        return (void *)ggml_backend_cuda_sync_compute_stream;
+    }
+    if (strcmp(name, "ggml_backend_cuda_sync_copy_stream") == 0) {
+        return (void *)ggml_backend_cuda_sync_copy_stream;
     }
     return nullptr;
 }

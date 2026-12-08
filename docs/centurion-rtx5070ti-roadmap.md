@@ -1,7 +1,7 @@
 # Project Centurion — RTX 5070 Ti Roadmap (`270.6 -> 300+ tok/s`)
 
 - **Machine:** RTX 5070 Ti 16GB (`sm_120a`, 70 SMs, 896 GB/s GDDR7, 48 MiB L2, 300 W TDP), i7-14700F, 48 GB RAM, WSL2 Linux 6.18.
-- **Provenance:** Synced from [LazyGreed/qwen4-35b-a3b-rtx3050](https://github.com/LazyGreed/qwen4-35b-a3b-rtx3050) @ `03ab48427685ac391b4763b14a383a5beaad79d1`.
+- **Provenance:** Synced from [LazyGreed/qwen4-35b-a3b-rtx3050](https://github.com/LazyGreed/qwen4-35b-a3b-rtx3050) @ `80938ab3a9fdf137765dce69ec744ec3f9f77aa5`.
 
 ## Completed Milestones
 

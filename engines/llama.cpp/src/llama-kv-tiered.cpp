@@ -402,6 +402,7 @@ bool llama_kv_tiered::init_nvme_backing(const std::string & spill_dir, size_t to
     if (!sized) {
         LLAMA_LOG_WARN("%s: failed to size NVMe spill file '%s' to %zu bytes: %s (falling back to Tier 1 RAM)\n",
             __func__, spill_path.c_str(), total_bytes, std::strerror(errno));
+        unlink(spill_path.c_str());
         close(fd);
         spill_path.clear();
         return false;
@@ -411,10 +412,13 @@ bool llama_kv_tiered::init_nvme_backing(const std::string & spill_dir, size_t to
     if (ptr == MAP_FAILED) {
         LLAMA_LOG_WARN("%s: mmap(MAP_SHARED) failed for '%s': %s (falling back to Tier 1 RAM)\n",
             __func__, spill_path.c_str(), std::strerror(errno));
+        unlink(spill_path.c_str());
         close(fd);
         spill_path.clear();
         return false;
     }
+
+    unlink(spill_path.c_str());
 
     (void) madvise(ptr, total_bytes, MADV_RANDOM);
 
@@ -1020,6 +1024,9 @@ bool llama_kv_tiered::stage_qsa_layer(
             l.step_pinned[slot] = 0;
         }
     }
+
+    l.last_top_k  = nullptr;
+    l.last_k_idxs = nullptr;
 
     stats.kv_h2d_ms += (double) (ggml_time_us() - t0) / 1000.0;
     return true;

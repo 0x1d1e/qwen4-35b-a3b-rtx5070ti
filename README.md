@@ -112,7 +112,7 @@ Or use the built-in launcher presets:
 <summary><strong>Hardware & Provenance</strong></summary>
 
 - **Machine:** NVIDIA GeForce RTX 5070 Ti 16GB (`sm_120a`, driver `615.78.05`, CUDA UMD `13.4`, toolkit `12.9`), Intel Core i7-14700F (28 threads), 48 GB RAM, WSL2 Linux 6.18.
-- **Upstream Research:** Built on [LazyGreed/qwen4-35b-a3b-rtx3050](https://github.com/LazyGreed/qwen4-35b-a3b-rtx3050) synced through commit `03ab48427685ac391b4763b14a383a5beaad79d1` (preserved untouched).
+- **Upstream Research:** Built on [LazyGreed/qwen4-35b-a3b-rtx3050](https://github.com/LazyGreed/qwen4-35b-a3b-rtx3050) synced through commit `80938ab3a9fdf137765dce69ec744ec3f9f77aa5` (preserved untouched).
 - **Docs:** [`docs/benchmarks.md`](docs/benchmarks.md) (full wave ledger & raw JSON index) · [`docs/centurion-rtx5070ti-roadmap.md`](docs/centurion-rtx5070ti-roadmap.md) (roadmap to 300+ TPS).
 
 </details>
