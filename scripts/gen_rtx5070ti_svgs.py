@@ -35,10 +35,10 @@ THEMES = {
 }
 
 BARS = [
-    ("Centurion Sub10G-MTP + FH32 (256K, ~11.0 GiB)", 270.62, 208.91, "accent"),
+    ("Centurion Flagship + FH32 (256K, ~10.3 GiB)", 270.62, 219.55, "accent"),
     ("Centurion GSQ-RCO-IQ2_S + FH32 (256K, ~13.6 GiB)", 259.76, 183.77, "accent2"),
     ("Centurion L4-Fast-NVFP4 + DF2 (256K, ~10.5 GiB)", 201.89, 153.08, "accent2"),
-    ("Centurion Strict <10GB (-ncmoe 8, 256K, ~9.9 GiB)", 168.11, 132.91, "sub10g"),
+    ("Centurion Strict <10GB (-ncmoe 3, 256K, ~9.9 GiB)", 226.15, 148.18, "sub10g"),
     ("Strata 0.1.75.1 Q4_K_M + MTP (16K, ~13.6 GiB)", 140.30, 123.70, "comp"),
     ("llama.cpp Q4_K_M baseline (128K, ~13.9 GiB)", 69.48, 71.01, "base"),
 ]

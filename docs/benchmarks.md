@@ -19,7 +19,9 @@ Every figure below is backed by raw JSON under `benchmarks/wave*.json`. Runs use
 | 12 | `GSQ-RCO-IQ2_S` + MTP (`n_max=5`, `-bs`, **FlashHead 32**) | 256K | 183.77 (169.87) | 259.76 (245.20) | 15,163 MiB | 193.9 W | `wave12_sub10g_flashhead.json` |
 | 13 | **`GSQ-RCO-Sub10G-MTP`** + MTP (`n_max=4`, `-bs`, FH32) | 256K | **208.91 (188.46)** | 268.18 (244.13) | 12,583 MiB | 184.3 W | `wave13_fh_and_sub10g.json` |
 | 14 | **`GSQ-RCO-Sub10G-MTP`** (`-b 512 -ub 256`, `n_max=4`, FH32) | 256K | 186.36 (170.00) | **270.62 (246.93)** | 12,606 MiB | 174.7 W | `wave14_sub10g_270tps.json` |
-| 15 | **`GSQ-RCO-Sub10G-MTP`** Strict `<10 GB` (`-ncmoe 8`, FH32) | 256K | 132.91 (123.23) | **168.11 (155.89)** | **11,471 MiB** | 137.6 W | `wave15_strict_sub10g.json` |
+| 15 | **`GSQ-RCO-Sub10G-MTP`** Strict `<10 GB` (`-ncmoe 8`, FH32) | 256K | 132.91 (123.23) | 168.11 (155.89) | 11,471 MiB | 137.6 W | `wave15_strict_sub10g.json` |
+| 16B | **`GSQ-RCO-Sub10G-MTP`** (`LLAMA_MTP_N_CTX=8192`, `Q8_0` MMQ, `-ncmoe 0`) | 256K | **219.55 (199.51)** | 267.34 (246.34) | **11,784 MiB** | 175.1 W | `wave16b_allmmq_sub10g.json` |
+| 17 | **`GSQ-RCO-Sub10G-MTP`** Strict `<10 GB` (`-ncmoe 3`, `MTP_CTX=8K`, `Q8_0` MMQ) | 256K | 148.18 (137.72) | **226.15 (207.58)** | **11,435 MiB** | 159.6 W | `wave17_strict_nc2_sub10g.json` |
 
 ## Long-Context NIAH & Sustained Generation (`GSQ-RCO-Sub10G-MTP`)
 

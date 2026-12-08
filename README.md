@@ -27,10 +27,10 @@ All runs on RTX 5070 Ti 16GB (896 GB/s GDDR7, 70 SMs, `sm_120a`), i7-14700F, 48 
 
 | Configuration | Context | `RUST_1K` (Wall) | `CODE_EDIT_1K` (Wall) | Process VRAM | Power | Verification |
 |---|---:|---:|---:|---:|---:|---|
-| **Centurion `Sub10G-MTP` + FlashHead(32) + MTP(`n=4`) + `-bs`** | **256K** | **208.9** (188.5) | **270.6** (246.9) | ~11.0 GiB | 175 W | **Sustained 2K: `225.4`** (`210.1` wall); **8K/32K/64K NIAH PASS** (`122.0 tok/s` @ 64K) |
+| **Centurion `flagship`** (`Sub10G-MTP`, FH32, MTP `n=4`, `Q8_0` MMQ, `MTP_CTX=8K`) | **256K** | **219.6** (199.5) | **270.6** (246.9) | ~10.3 GiB | 175 W | **Sustained 2K: `225.4`** (`210.1` wall); **8K/32K/64K NIAH PASS** |
 | **Centurion `GSQ-RCO-IQ2_S` + FlashHead(32) + MTP(`n=5`) + `-bs`** | **256K** | 183.8 (169.9) | **259.8** (245.2) | ~13.6 GiB | 194 W | Official BF16-calibrated GSQ-RCO (`9/10`, PPL `2.153`) |
 | **Centurion `L4-Fast-NVFP4` + DFlash2(`Q4_0`)** | **256K** | 153.1 (142.6) | 201.9 (188.1) | ~10.5 GiB | 163 W | `9/10`, PPL `1.476`; 8K/32K PASS, 64K FAIL (double-quant) |
-| **Centurion Strict `<10 GB`** (`Sub10G-MTP`, `-ncmoe 8`, FH32) | **256K** | 132.9 (123.2) | **168.1** (155.9) | **~9.9 GiB** | 138 W | Strictly `<10 GB` process VRAM, 256K capacity |
+| **Centurion `sub10g`** (`Sub10G-MTP`, `-ncmoe 3`, `MTP_CTX=8K`, FH32) | **256K** | 148.2 (137.7) | **226.2** (207.6) | **~9.9 GiB** | 155 W | Strictly `<10 GB` process VRAM, **64K NIAH PASS** (`EMERALD-9042`) |
 | **Strata `0.1.75.1`** (`Q4_K_M`, `--spec 2` MTP, `int8` KV) | 16K | 123.7 (97.5) | 140.3 (105.9) | ~13.6 GiB | 175 W | Reference competitor |
 | **llama.cpp `Q4_K_M`** (`-ncmoe 40`, no draft) | 128K | 71.0 | 69.5 | ~13.9 GiB | 125 W | Baseline |
 
@@ -78,7 +78,13 @@ GGML_CUDA_SM120_MMVQ_MAX_Q6K=1 GGML_CUDA_SM120_MMID_MAX=0 \
   --spec-type draft-mtp --spec-draft-n-max 4
 ```
 
-**Strict `<10 GB` process VRAM (`168.1 tok/s`, 256K capacity, ~9.9 GiB):** replace `-ncmoe 0` with `-ncmoe 8 --moe-cache-mib 256`.
+Or use the built-in launcher presets:
+
+```bash
+./scripts/launch.sh flagship   # ~10.3 GiB process VRAM, 219.6 RUST_1K / 270.6 CODE_EDIT_1K
+./scripts/launch.sh sub10g     # ~9.9 GiB process VRAM (<10 GB strict), 226.2 CODE_EDIT_1K
+./scripts/launch.sh quality    # ~13.6 GiB process VRAM, official GSQ-RCO-IQ2_S (259.8 CODE_EDIT_1K)
+```
 
 ## What Actually Worked
 

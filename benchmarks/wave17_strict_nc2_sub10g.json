@@ -1,0 +1,28 @@
+{
+  "rust_1k": {
+    "prompt_n": 55,
+    "pp_tps": 110.29,
+    "decode": 148.18,
+    "wall": 137.72,
+    "acc": 43.8,
+    "gpu": "11435, 151.48, 56"
+  },
+  "code_edit_1k": {
+    "prompt_n": 122,
+    "pp_tps": 329.62,
+    "decode": 226.15,
+    "wall": 207.58,
+    "acc": 73.4,
+    "gpu": "11442, 159.57, 58"
+  },
+  "niah_64k_mtp8k_guard": {
+    "prompt_n": 63946,
+    "pp_tps": 233.49,
+    "decode": 60.67,
+    "wall": 0.03,
+    "acc": 0.0,
+    "gpu": "11467, 62.58, 53",
+    "pass": true,
+    "ans": "EMERALD-9042"
+  }
+}

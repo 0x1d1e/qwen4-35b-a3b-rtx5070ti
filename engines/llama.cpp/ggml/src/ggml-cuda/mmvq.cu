@@ -300,9 +300,6 @@ int get_mmvq_mmid_max_batch(ggml_type type, int cc) {
     // NVIDIA: P100, Volta, Ada Lovelace, and Blackwell always use MMVQ for MUL_MAT_ID.
     if (GGML_CUDA_CC_IS_NVIDIA(cc)) {
         cc = ggml_cuda_highest_compiled_arch(cc);
-        if (cc == GGML_CUDA_CC_PASCAL || cc == GGML_CUDA_CC_VOLTA || cc >= GGML_CUDA_CC_ADA_LOVELACE) {
-            return MMVQ_MAX_BATCH_SIZE;
-        }
         if (cc == GGML_CUDA_CC_BLACKWELL) {
             static const int sm120_mmid_max = []() {
                 const char * e = std::getenv("GGML_CUDA_SM120_MMID_MAX");
@@ -311,6 +308,9 @@ int get_mmvq_mmid_max_batch(ggml_type type, int cc) {
             if (sm120_mmid_max >= 0) {
                 return sm120_mmid_max;
             }
+        }
+        if (cc == GGML_CUDA_CC_PASCAL || cc == GGML_CUDA_CC_VOLTA || cc >= GGML_CUDA_CC_ADA_LOVELACE) {
+            return MMVQ_MAX_BATCH_SIZE;
         }
         if (cc >= GGML_CUDA_CC_TURING) {
             return get_mmvq_mmid_max_batch_turing_plus(type);
@@ -377,6 +377,22 @@ bool ggml_cuda_should_use_mmvq(enum ggml_type type, int cc, int64_t ne11) {
             const char * e = std::getenv("GGML_CUDA_SM120_MMVQ_MAX_Q6K");
             return e ? std::atoi(e) : 7;
         }();
+        static const int sm120_q8_0_max = []() {
+            const char * e = std::getenv("GGML_CUDA_SM120_MMVQ_MAX_Q8_0");
+            return e ? std::atoi(e) : MMVQ_MAX_BATCH_SIZE;
+        }();
+        static const int sm120_q4k_max = []() {
+            const char * e = std::getenv("GGML_CUDA_SM120_MMVQ_MAX_Q4K");
+            return e ? std::atoi(e) : MMVQ_MAX_BATCH_SIZE;
+        }();
+        static const int sm120_q5k_max = []() {
+            const char * e = std::getenv("GGML_CUDA_SM120_MMVQ_MAX_Q5K");
+            return e ? std::atoi(e) : MMVQ_MAX_BATCH_SIZE;
+        }();
+        static const int sm120_iq4xs_max = []() {
+            const char * e = std::getenv("GGML_CUDA_SM120_MMVQ_MAX_IQ4XS");
+            return e ? std::atoi(e) : MMVQ_MAX_BATCH_SIZE;
+        }();
         switch (type) {
             case GGML_TYPE_NVFP4:
             case GGML_TYPE_MXFP4:
@@ -392,12 +408,18 @@ bool ggml_cuda_should_use_mmvq(enum ggml_type type, int cc, int64_t ne11) {
             case GGML_TYPE_Q4_0:
                 return ne11 <= sm120_q4_0_max;
             case GGML_TYPE_Q3_K:
-            case GGML_TYPE_Q4_K:
                 return ne11 <= 5;
+            case GGML_TYPE_Q4_K:
+                return ne11 <= sm120_q4k_max;
             case GGML_TYPE_Q5_K:
-                return ne11 <= 6;
+                return ne11 <= sm120_q5k_max;
             case GGML_TYPE_Q6_K:
                 return ne11 <= sm120_q6k_max;
+            case GGML_TYPE_Q8_0:
+                return ne11 <= sm120_q8_0_max;
+            case GGML_TYPE_IQ4_XS:
+            case GGML_TYPE_IQ4_NL:
+                return ne11 <= sm120_iq4xs_max;
             default:
                 return ne11 <= MMVQ_MAX_BATCH_SIZE;
         }

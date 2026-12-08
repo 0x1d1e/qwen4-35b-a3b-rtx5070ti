@@ -2322,8 +2322,12 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
 
             const float * h_tgt = dev_rows ? nullptr : llama_get_embeddings_nextn(ctx_tgt);
 
+            const llama_pos mtp_pos_limit = (llama_pos) llama_n_ctx(ctx_dft) - 16;
             for (int k = 0; k < n_tokens; ++k) {
                 const auto & t = batch_in.tokens[k];
+                if (t.pos[0] >= mtp_pos_limit) {
+                    continue;
+                }
 
                 const llama_seq_id seq_id = t.seq_id;
 
@@ -2359,6 +2363,7 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
                     llama_set_nextn_layer_offset(ctx_dft, head);
                 }
 
+                if (batch.size() == 0) { break; }
                 const int32_t rc = llama_process(ctx_dft, LLAMA_PROCESS_TYPE_DECODE, batch.get());
                 if (rc != 0) {
                     SPC_ERR("llama_process(ctx_dft) head=%d failed rc=%d (pos=%d)\n",
@@ -2429,7 +2434,7 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
         for (llama_seq_id seq_id = 0; seq_id < (llama_seq_id) n_seq; ++seq_id) {
             auto & dp = dparams[seq_id];
 
-            if (!dp.drafting) {
+            if (!dp.drafting || (!is_mem_shared && dp.pos0 >= (llama_pos) llama_n_ctx(ctx_dft) - 16)) {
                 continue;
             }
 
@@ -3427,6 +3432,15 @@ common_speculative_init_result::common_speculative_init_result(
 
     // the draft context holds as many tokens per sequence as the target context
     cparams.n_ctx = llama_n_ctx(ctx_tgt);
+    if (spec_mtp) {
+        if (const char * env_mtp_ctx = std::getenv("LLAMA_MTP_N_CTX")) {
+            const uint32_t cap = (uint32_t) std::strtoul(env_mtp_ctx, nullptr, 10);
+            if (cap >= 4096 && cap < cparams.n_ctx) {
+                LOG_INF("%s: capping MTP draft n_ctx %u -> %u (LLAMA_MTP_N_CTX)\n", __func__, cparams.n_ctx, cap);
+                cparams.n_ctx = cap;
+            }
+        }
+    }
 
     // note: for small models maybe we can set this to the maximum possible draft from all speculative types
     //       the extra memory for small models is likely negligible?

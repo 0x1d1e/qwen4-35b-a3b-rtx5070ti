@@ -1,0 +1,66 @@
+[
+  {
+    "name": "mtp8k_allmmq1_n4",
+    "n_max": 4,
+    "rust_1k": {
+      "decode": 186.18,
+      "wall": 172.98,
+      "acc": 47.2,
+      "gpu": "11778, 168.42, 52"
+    },
+    "code_edit_1k": {
+      "decode": 251.15,
+      "wall": 231.82,
+      "acc": 67.2,
+      "gpu": "11782, 173.10, 55"
+    }
+  },
+  {
+    "name": "mtp8k_allmmq1_n5",
+    "n_max": 5,
+    "rust_1k": {
+      "decode": 186.43,
+      "wall": 172.3,
+      "acc": 40.2,
+      "gpu": "11780, 175.83, 56"
+    },
+    "code_edit_1k": {
+      "decode": 267.34,
+      "wall": 246.34,
+      "acc": 65.8,
+      "gpu": "11784, 178.20, 56"
+    }
+  },
+  {
+    "name": "mtp8k_defaultmmq_n4",
+    "n_max": 4,
+    "rust_1k": {
+      "decode": 203.05,
+      "wall": 185.04,
+      "acc": 49.7,
+      "gpu": "11782, 181.38, 58"
+    },
+    "code_edit_1k": {
+      "decode": 257.95,
+      "wall": 236.57,
+      "acc": 70.2,
+      "gpu": "12104, 178.77, 59"
+    }
+  },
+  {
+    "name": "mtp8k_q8mmq1_only_n4",
+    "n_max": 4,
+    "rust_1k": {
+      "decode": 219.55,
+      "wall": 199.51,
+      "acc": 53.8,
+      "gpu": "11797, 175.05, 59"
+    },
+    "code_edit_1k": {
+      "decode": 250.31,
+      "wall": 230.63,
+      "acc": 66.4,
+      "gpu": "11801, 179.21, 60"
+    }
+  }
+]
