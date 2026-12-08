@@ -82,9 +82,11 @@ GGML_CUDA_GRAPH_FAST_REPLAY=1 GGML_CUDA_GRAPH_CHUNK_SIZE=0 GGML_CUDA_ASYNC_SET_T
 Or use the built-in launcher presets:
 
 ```bash
-./scripts/launch.sh flagship   # 10.56 GiB proc VRAM, 357.3-360.9 CODE_EDIT_1K / 555.5 AGENTIC_EDIT (256K ctx)
-./scripts/launch.sh sub10g     # 9.87 GiB proc VRAM (<=10.0 GiB strict), 330.3 CODE_EDIT_1K / 333.4 2K (128K ctx)
-./scripts/launch.sh quality    # 13.51 GiB proc VRAM, official GSQ-RCO-IQ2_S (312.2 CODE_EDIT_1K / 328.6 2K)
+./scripts/launch.sh qwen4fast        # 10.70 GiB proc VRAM, 406.8 CODE_EDIT_1K / 399.0 wall / 364.0 RUST_1K (128K ctx, 0-diff)
+./scripts/launch.sh qwen4fast-sub10g # 9.93 GiB proc VRAM (<=10.0 GiB strict), 402.3 CODE_EDIT_1K / 393.6 wall (16K ctx, 0-diff)
+./scripts/launch.sh flagship         # 10.56 GiB proc VRAM, llama.cpp 357.3-360.9 CODE_EDIT_1K / 555.5 AGENTIC_EDIT (256K ctx)
+./scripts/launch.sh sub10g           # 9.87 GiB proc VRAM (<=10.0 GiB strict), llama.cpp 330.3 CODE_EDIT_1K / 333.4 2K (128K ctx)
+./scripts/launch.sh quality          # 13.51 GiB proc VRAM, llama.cpp official GSQ-RCO-IQ2_S (312.2 CODE_EDIT_1K / 328.6 2K)
 ```
 
 ## What Actually Worked
