@@ -1,0 +1,104 @@
+diff --git a/csrc/ggml_iq_common.cuh b/csrc/ggml_iq_common.cuh
+index 27bf54c..9e74a45 100644
+--- a/csrc/ggml_iq_common.cuh
++++ b/csrc/ggml_iq_common.cuh
+@@ -117,6 +117,13 @@ struct block_iq2_xxs {
+ };
+ static_assert(sizeof(block_iq2_xxs) == 66, "block_iq2_xxs size");
+ 
++struct block_iq1_s {
++    half     d;
++    uint8_t  qs[QK_K / 8];
++    uint16_t qh[QK_K / 32];
++};
++static_assert(sizeof(block_iq1_s) == 50, "block_iq1_s size");
++
+ struct block_iq1_m {
+     uint8_t qs[QK_K / 8];
+     uint8_t qh[QK_K / 16];
+@@ -650,6 +657,43 @@ __device__ __forceinline__ void dot256_sub8_iq2_xxs(
+     }
+ }
+ 
++// 13b. IQ1_S (1 super-block of 256 = 8 groups of 32)
++template<int B_TOK>
++__device__ __forceinline__ void dot256_sub8_iq1_s(
++    const void* __restrict__ row_ptr, int kbx, int sub8,
++    const block_q8_1* __restrict__ x_q8, int x_stride_blk,
++    float acc[B_TOK]
++) {
++    const block_iq1_s* b = reinterpret_cast<const block_iq1_s*>(row_ptr) + kbx;
++    const int qs_packed = get_int_b2(b->qs, sub8);
++    const uint8_t* qs = reinterpret_cast<const uint8_t*>(&qs_packed);
++    const int qh = b->qh[sub8];
++
++    int g0[4], g1[4];
++    #pragma unroll
++    for (int l = 0; l < 4; ++l) {
++        const int grid = (int)iq1s_grid_gpu[qs[l] | (((qh >> (3 * l)) & 0x07) << 8)];
++        g0[l] = (grid >> 0) & 0x0F0F0F0F;
++        g1[l] = (grid >> 4) & 0x0F0F0F0F;
++    }
++
++    const float d1q   = __half2float(b->d) * (float)(((qh >> 11) & 0x0E) + 1);
++    const float delta = (qh & 0x8000) ? (-1.0f - IQ1S_DELTA) : (-1.0f + IQ1S_DELTA);
++
++    #pragma unroll
++    for (int t = 0; t < B_TOK; ++t) {
++        const block_q8_1* bx = x_q8 + t * x_stride_blk + kbx * 8 + sub8;
++        int sumi = 0;
++        #pragma unroll
++        for (int l = 0; l < 4; ++l) {
++            sumi = __dp4a(g0[l], get_int_b4(bx->qs, 2*l + 0), sumi);
++            sumi = __dp4a(g1[l], get_int_b4(bx->qs, 2*l + 1), sumi);
++        }
++        const float2 ds = __half22float2(bx->ds);
++        acc[t] += d1q * (ds.x * (float)sumi + ds.y * delta);
++    }
++}
++
+ // 13. IQ1_M (1 super-block of 256 = 8 groups of 32)
+ template<int B_TOK>
+ __device__ __forceinline__ void dot256_sub8_iq1_m(
+@@ -729,6 +773,7 @@ __device__ __forceinline__ void dot256_sub8_typed(
+     else if constexpr (GTYPE == GGML_TYPE_IQ2_XS)  dot256_sub8_iq2_xs<B_TOK>(row_ptr, kbx, sub8, x_q8, x_stride_blk, acc);
+     else if constexpr (GTYPE == GGML_TYPE_IQ2_XXS) dot256_sub8_iq2_xxs<B_TOK>(row_ptr, kbx, sub8, x_q8, x_stride_blk, acc);
+     else if constexpr (GTYPE == GGML_TYPE_IQ1_M)   dot256_sub8_iq1_m<B_TOK>(row_ptr, kbx, sub8, x_q8, x_stride_blk, acc);
++    else if constexpr (GTYPE == GGML_TYPE_IQ1_S)   dot256_sub8_iq1_s<B_TOK>(row_ptr, kbx, sub8, x_q8, x_stride_blk, acc);
+ }
+ 
+ // ============================================================================
+@@ -909,6 +954,21 @@ __device__ __forceinline__ void dequant256_warp32_to_half(
+         for (int j = 0; j < 8; ++j) {
+             dst256[32 * ib + 8 * il + j] = __float2half(d * (float)g[j] * ((signs & kmask_iq2xs[j]) ? -1.0f : 1.0f));
+         }
++    } else if constexpr (GTYPE == GGML_TYPE_IQ1_S) {
++        const block_iq1_s* x = reinterpret_cast<const block_iq1_s*>(row_ptr) + kbx;
++        int ib = lane >> 2;
++        int il = lane & 3;
++        int qh = x->qh[ib];
++        float d1q = __half2float(x->d) * (float)(((qh >> 11) & 0x0E) + 1);
++        float delta = (qh & 0x8000) ? (-1.0f - IQ1S_DELTA) : (-1.0f + IQ1S_DELTA);
++        uint32_t grid = iq1s_grid_gpu[x->qs[4 * ib + il] | (((qh >> (3 * il)) & 0x07) << 8)];
++        #pragma unroll
++        for (int j = 0; j < 4; ++j) {
++            int v0 = (int)((grid >> (8 * j + 0)) & 0x0F);
++            int v1 = (int)((grid >> (8 * j + 4)) & 0x0F);
++            dst256[32 * ib + 8 * il + j + 0] = __float2half(d1q * ((float)v0 + delta));
++            dst256[32 * ib + 8 * il + j + 4] = __float2half(d1q * ((float)v1 + delta));
++        }
+     } else if constexpr (GTYPE == GGML_TYPE_IQ1_M) {
+         const block_iq1_m* x = reinterpret_cast<const block_iq1_m*>(row_ptr) + kbx;
+         int il = lane >> 3, ib = lane & 7;
+diff --git a/csrc/kernels_iq_sm86.cuh b/csrc/kernels_iq_sm86.cuh
+index 6186508..2d9ca86 100644
+--- a/csrc/kernels_iq_sm86.cuh
++++ b/csrc/kernels_iq_sm86.cuh
+@@ -3794,6 +3794,7 @@ __global__ void __launch_bounds__(256) k_df_embed_block_iq(
+         case GGML_TYPE_IQ2_XS:  MACRO_CALL(GGML_TYPE_IQ2_XS);  break; \
+         case GGML_TYPE_IQ2_XXS: MACRO_CALL(GGML_TYPE_IQ2_XXS); break; \
+         case GGML_TYPE_IQ1_M:   MACRO_CALL(GGML_TYPE_IQ1_M);   break; \
++        case GGML_TYPE_IQ1_S:   MACRO_CALL(GGML_TYPE_IQ1_S);   break; \
+         default: break; \
+     }
+ 

@@ -1,74 +1,73 @@
 {
+  "fix": "Added missing GGML_TYPE_IQ1_S (type 19) block_iq1_s + dot256_sub8_iq1_s + dequant256_warp32_to_half + DISPATCH_GGML_TYPE case",
   "vram_before_mib": 985,
   "vram_after_mib": 14136,
   "proc_vram_mib": 13151,
   "proc_vram_gib": 12.84,
-  "nospec_256_dec_tps": 167.3,
+  "parity_256": {
+    "rust_1k": {
+      "len": 256,
+      "ns1_eq_ns2": true,
+      "df1_eq_df2": true,
+      "df1_eq_ns1": true,
+      "hy1_eq_ns1": true
+    },
+    "code_edit_1k": {
+      "len": 256,
+      "ns1_eq_ns2": true,
+      "df1_eq_df2": true,
+      "df1_eq_ns1": true,
+      "hy1_eq_ns1": true
+    }
+  },
   "runs": {
     "rust_1k_dflash": {
-      "n_tok": 80,
-      "pf_tps": 1731.6,
-      "dec_tps": 186.3,
-      "wall_tps": 175.0,
-      "avg_acc": 2.135,
-      "dt_s": 0.457,
-      "power_w": 192.1
+      "n_tok": 1024,
+      "pf_tps": 1733.0,
+      "dec_tps": 281.2,
+      "wall_tps": 278.9,
+      "avg_acc": 3.364,
+      "power_w": 194.01
     },
     "rust_1k_hybrid": {
       "n_tok": 1024,
-      "pf_tps": 1732.7,
-      "dec_tps": 277.5,
-      "wall_tps": 275.3,
-      "avg_acc": 3.342,
-      "dt_s": 3.72,
-      "power_w": 191.86
+      "pf_tps": 1743.3,
+      "dec_tps": 278.1,
+      "wall_tps": 275.9,
+      "avg_acc": 3.31,
+      "power_w": 196.54
     },
     "code_edit_1k_dflash": {
       "n_tok": 1024,
-      "pf_tps": 1718.0,
-      "dec_tps": 406.0,
-      "wall_tps": 395.1,
-      "avg_acc": 4.871,
-      "dt_s": 2.592,
-      "power_w": 191.54
+      "pf_tps": 2389.3,
+      "dec_tps": 398.8,
+      "wall_tps": 391.3,
+      "avg_acc": 4.83,
+      "power_w": 196.26
     },
     "code_edit_1k_hybrid": {
       "n_tok": 1024,
-      "pf_tps": 2467.8,
-      "dec_tps": 396.2,
-      "wall_tps": 389.0,
-      "avg_acc": 4.671,
-      "dt_s": 2.632,
-      "power_w": 191.77
+      "pf_tps": 2404.2,
+      "dec_tps": 383.0,
+      "wall_tps": 376.1,
+      "avg_acc": 4.613,
+      "power_w": 186.41
     },
     "sustained_2k_dflash": {
       "n_tok": 2048,
-      "pf_tps": 1825.1,
-      "dec_tps": 312.3,
-      "wall_tps": 310.3,
-      "avg_acc": 3.886,
-      "dt_s": 6.599,
-      "power_w": 184.21
+      "pf_tps": 1614.1,
+      "dec_tps": 282.5,
+      "wall_tps": 280.7,
+      "avg_acc": 3.543,
+      "power_w": 190.06
     },
     "sustained_2k_hybrid": {
       "n_tok": 2048,
-      "pf_tps": 1812.3,
-      "dec_tps": 200.7,
-      "wall_tps": 199.9,
-      "avg_acc": 2.496,
-      "dt_s": 10.244,
-      "power_w": 186.17
+      "pf_tps": 1807.1,
+      "dec_tps": 269.7,
+      "wall_tps": 268.3,
+      "avg_acc": 3.33,
+      "power_w": 190.85
     }
-  },
-  "parity_dflash_vs_nospec_128": false,
-  "determinism_dflash_run1_vs_run2_128": false,
-  "profile_ms": {
-    "t1_dense_graph": 6.56,
-    "t8_verify_graph": 8.057,
-    "t16_verify_graph": 11.977,
-    "dflash2_draft_graph": 1.348,
-    "df_verify_mega_graph": 10.193,
-    "commit_acc5_graph": 0.466
-  },
-  "notes": "GSQ-RCO-IQ2_S packed byte-exact via pack_gguf_iq.py + DFlash2 Q4_0, 128K INT4 KV. Blistering 10.19 ms DF+Verify mega-graph (406.0 CODE_EDIT_1K), but non-deterministic across identical temp=0 runs (df1!=df2, df1!=nospec) on IQ2_S and outputs all-0 tokens on Sub10G-MTP."
+  }
 }
