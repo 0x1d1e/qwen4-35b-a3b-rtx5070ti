@@ -1,127 +1,71 @@
 #!/usr/bin/env python3
-"""Generate dark/light adaptive SVG benchmark charts from measured RTX 5070 Ti runs."""
+"""Generate the two research figures from the named JSON receipts (stdlib only)."""
+import json
 from pathlib import Path
+from xml.sax.saxutils import escape
 
-ASSETS = Path("/home/kosal/qwen4-35b-a3b-rtx5070ti/assets")
-ASSETS.mkdir(parents=True, exist_ok=True)
+ROOT = Path(__file__).resolve().parents[1]
+ASSETS = ROOT / "assets"
+ASSETS.mkdir(exist_ok=True)
 
-THEMES = {
-    "dark": {
-        "bg": "#0d1117",
-        "card": "#161b22",
-        "border": "#30363d",
-        "text": "#e6edf3",
-        "muted": "#8b949e",
-        "grid": "#21262d",
-        "accent": "#58a6ff",
-        "accent2": "#3fb950",
-        "sub10g": "#d2a8ff",
-        "comp": "#6e7681",
-        "base": "#484f58",
-    },
-    "light": {
-        "bg": "#ffffff",
-        "card": "#f6f8fa",
-        "border": "#d0d7de",
-        "text": "#1f2328",
-        "muted": "#57606a",
-        "grid": "#eaeef2",
-        "accent": "#0969da",
-        "accent2": "#1a7f37",
-        "sub10g": "#8250df",
-        "comp": "#8c959f",
-        "base": "#afb8c1",
-    },
-}
+def load(name):
+    return json.loads((ROOT / "benchmarks" / (name + ".json")).read_text())
 
-BARS = [
-    ("qwen4fast (Sub10G+DF2 Q8, 128K, 10.70 GiB)", 424.5, 380.4, "accent2"),
-    ("qwen4fast-sub10g (DF2 Q4, 16K, 9.93 GiB)", 402.3, 367.4, "sub10g"),
-    ("Centurion flagship (llama.cpp, 256K, 10.56 GiB)", 360.9, 230.6, "accent"),
-    ("Basalt v0.7.1 NVFP4 (256K, ~14.3 GiB + 8G RAM)", 348.2, 253.9, "comp"),
-    ("Centurion sub10g (llama.cpp, 128K, 9.87 GiB)", 330.3, 189.0, "sub10g"),
-    ("Strata 0.1.75.1 Q4_K_M + MTP (16K, ~13.6 GiB)", 140.3, 123.7, "comp"),
-    ("llama.cpp Q4_K_M baseline (128K, ~13.9 GiB)", 69.5, 71.0, "base"),
-]
+def label(x, y, value, size=13, color="#334155", anchor="start", weight="400"):
+    return f'<text x="{x:.1f}" y="{y:.1f}" fill="{color}" font-size="{size}" text-anchor="{anchor}" font-weight="{weight}">{escape(str(value))}</text>'
 
-PROGRESSION = [
-    ("Base Q4K", 69.5),
-    ("NVFP4", 138.4),
-    ("DF2 SM120", 198.8),
-    ("GSQ+MTP", 230.1),
-    ("Sub10G+FH", 270.6),
-    ("DF2 hc_mix", 323.2),
-    ("AsyncH2D", 352.2),
-    ("RegHoist", 360.9),
-    ("MegaGraph", 424.5),
-]
+def rect(x, y, w, h, color):
+    return f'<rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" rx="3" fill="{color}"/>'
 
-def make_bench_svg(mode: str) -> str:
-    t = THEMES[mode]
-    W, H = 920, 435
-    x0, bar_max = 415, 445
-    vmax = 430.0
-    lines = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}">',
-        f'<rect width="{W}" height="{H}" rx="12" fill="{t["bg"]}" stroke="{t["border"]}" stroke-width="1"/>',
-        f'<text x="24" y="34" fill="{t["text"]}" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="16" font-weight="700">Qwen4-35B-A3B Decode Throughput on RTX 5070 Ti 16GB (temp=0, 0-diff parity)</text>',
-        f'<text x="24" y="54" fill="{t["muted"]}" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="12">Solid bar: CODE_EDIT_1K tok/s  |  Lower bar: RUST_1K tok/s  |  VRAM = live before/after nvidia-smi delta</text>',
-    ]
-    for tick in [0, 100, 200, 300, 400]:
-        gx = x0 + (tick / vmax) * bar_max
-        lines.append(f'<line x1="{gx:.1f}" y1="72" x2="{gx:.1f}" y2="395" stroke="{t["grid"]}" stroke-width="1"/>')
-        lines.append(f'<text x="{gx:.1f}" y="415" text-anchor="middle" fill="{t["muted"]}" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11">{tick}</text>')
+def line(x1, y1, x2, y2, color="#dbe3ec"):
+    return f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" stroke="{color}"/>'
 
-    y = 84
-    for label, edit_tps, rust_tps, col_key in BARS:
-        col = t[col_key]
-        w_edit = (edit_tps / vmax) * bar_max
-        w_rust = (rust_tps / vmax) * bar_max
-        lines.append(f'<text x="{x0 - 12}" y="{y + 15}" text-anchor="end" fill="{t["text"]}" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="12" font-weight="600">{label.replace("<", "&lt;")}</text>')
-        lines.append(f'<rect x="{x0}" y="{y}" width="{w_edit:.1f}" height="15" rx="3" fill="{col}"/>')
-        lines.append(f'<text x="{x0 + w_edit + 7:.1f}" y="{y + 12}" fill="{t["text"]}" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11" font-weight="700">{edit_tps:.1f}</text>')
-        lines.append(f'<rect x="{x0}" y="{y + 18}" width="{w_rust:.1f}" height="11" rx="3" fill="{col}" fill-opacity="0.48"/>')
-        lines.append(f'<text x="{x0 + w_rust + 7:.1f}" y="{y + 27}" fill="{t["muted"]}" font-family="ui-monospace,SFMono-Regular,monospace" font-size="10.5">{rust_tps:.1f}</text>')
-        y += 45
+def start(w, h, title, desc):
+    return [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" role="img" aria-labelledby="title desc" font-family="system-ui,sans-serif">',
+            f'<title id="title">{escape(title)}</title>', f'<desc id="desc">{escape(desc)}</desc>',
+            f'<rect width="{w}" height="{h}" rx="12" fill="#f8fafc"/>',
+            label(24, 32, title, 20, "#0f172a", weight="700")]
 
-    lines.append('</svg>')
-    return "\n".join(lines)
+def save(name, parts):
+    (ASSETS / name).write_text("\n".join(parts + ["</svg>"]) + "\n", encoding="utf-8")
 
-def make_prog_svg(mode: str) -> str:
-    t = THEMES[mode]
-    W, H = 920, 270
-    x0, x1, y0, y1 = 88, 860, 58, 220
-    vmax = 430.0
-    lines = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}">',
-        f'<rect width="{W}" height="{H}" rx="12" fill="{t["bg"]}" stroke="{t["border"]}" stroke-width="1"/>',
-        f'<text x="24" y="32" fill="{t["text"]}" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="15" font-weight="700">Engineering Progression: 69.5 &#8594; 424.5 tok/s (CODE_EDIT_1K, 5.85x Speedup, 0-diff parity)</text>',
-    ]
-    for tick in [0, 100, 200, 300, 400]:
-        gy = y1 - (tick / vmax) * (y1 - y0)
-        lines.append(f'<line x1="{x0}" y1="{gy:.1f}" x2="{x1}" y2="{gy:.1f}" stroke="{t["grid"]}" stroke-width="1"/>')
-        lines.append(f'<text x="{x0 - 16}" y="{gy + 4:.1f}" text-anchor="end" fill="{t["muted"]}" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11">{tick}</text>')
+runs = load("wave42_qwen4_fast_sm120_moe_128k")["runs"]
+p = start(760, 320, "Speculation is workload-dependent", "Wave 42, 131072 allocated context tokens; decode tokens per second.")
+p += [label(24, 54, "Wave 42 | 128 Ki allocated context | decode tok/s"),
+      rect(24, 68, 12, 12, "#0f766e"), label(43, 79, "DFlash2"),
+      rect(135, 68, 12, 12, "#64748b"), label(154, 79, "Hybrid-copy")]
+for tick in range(0, 501, 100):
+    x = 178 + tick * 0.99
+    p += [line(x, 96, x, 282), label(x, 301, tick, anchor="middle")]
+for i, (key, name) in enumerate([("rust_1k", "Rust / 1K"), ("code_edit_1k", "Code edit / 1K"), ("sustained_2k", "Sustained / 2K")]):
+    y = 105 + i * 61
+    p.append(label(24, y + 25, name, 14, "#0f172a", weight="600"))
+    for j, (mode, color) in enumerate([("dflash2", "#0f766e"), ("hybrid_copy", "#64748b")]):
+        v = runs[key + "_" + mode]["dec_tps"]
+        yy = y + j * 21
+        p += [rect(178, yy, v * 0.99, 16, color), label(184 + v * 0.99, yy + 12, f"{v:.1f}", 12)]
+save("workloads.svg", p)
 
-    pts = []
-    step = (x1 - x0) / (len(PROGRESSION) - 1)
-    for i, (lbl, val) in enumerate(PROGRESSION):
-        px = x0 + i * step
-        py = y1 - (val / vmax) * (y1 - y0)
-        pts.append((px, py, lbl, val))
-
-    poly = " ".join(f"{px:.1f},{py:.1f}" for px, py, _, _ in pts)
-    area = f"{x0:.1f},{y1:.1f} {poly} {x1:.1f},{y1:.1f}"
-    lines.append(f'<polygon points="{area}" fill="{t["accent"]}" fill-opacity="0.12"/>')
-    lines.append(f'<polyline points="{poly}" fill="none" stroke="{t["accent"]}" stroke-width="2.5" stroke-linejoin="round"/>')
-    for px, py, lbl, val in pts:
-        lines.append(f'<circle cx="{px:.1f}" cy="{py:.1f}" r="4.5" fill="{t["accent"]}" stroke="{t["bg"]}" stroke-width="1.5"/>')
-        lines.append(f'<text x="{px:.1f}" y="{py - 10:.1f}" text-anchor="middle" fill="{t["text"]}" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11" font-weight="700">{val:.1f}</text>')
-        lines.append(f'<text x="{px:.1f}" y="{y1 + 20}" text-anchor="middle" fill="{t["muted"]}" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="11">{lbl}</text>')
-
-    lines.append('</svg>')
-    return "\n".join(lines)
-
-for mode in ("dark", "light"):
-    (ASSETS / f"benchmarks-{mode}.svg").write_text(make_bench_svg(mode))
-    (ASSETS / f"progression-{mode}.svg").write_text(make_prog_svg(mode))
-print("Generated 4 SVGs in", ASSETS)
+cases = list(load("wave45_qwen4_fast_niah_128k")["cases"].values()) + [load("wave46_qwen4_fast_256k")["niah_248k"]]
+p = start(760, 422, "Occupied context: retrieval is not sustained generation", "Separate prefill and short-response decode scales; 120 Ki receipt has truncated output.")
+p += [label(24, 54, "Wave 45–46 | actual prompt tokens | one recorded needle response per point")]
+for y, metric, vmax, ticks, color, title in [
+    (90, "pf_tps", 6000, [0, 2000, 4000, 6000], "#0f766e", "Prefill tok/s"),
+    (245, "dec_tps", 300, [0, 100, 200, 300], "#2563eb", "Short-response decode tok/s")]:
+    p.append(label(24, y - 12, title, 14, "#0f172a", weight="600"))
+    for tick in ticks:
+        yy = y + 105 - tick / vmax * 105
+        p += [line(100, yy, 726, yy), label(90, yy + 4, tick, 11, anchor="end")]
+    for c in cases:
+        k = c["prompt_tokens"] / 1024
+        x = 100 + k / 256 * 626
+        yy = y + 105 - c[metric] / vmax * 105
+        incomplete = k == 120
+        fill = "#f8fafc" if incomplete else color
+        p.append(f'<circle cx="{x:.1f}" cy="{yy:.1f}" r="5" fill="{fill}" stroke="{color}" stroke-width="2"/>')
+        p.append(label(x, yy - 9, f'{c[metric]:.1f}', 10, anchor="middle"))
+for k in (8, 32, 64, 96, 120, 248):
+    p.append(label(100 + k / 256 * 626, 370, f"{k}K", 11, anchor="middle"))
+p += [label(24, 393, "Hollow marker: 120K PASS flag, stored response truncated.", 12),
+      label(24, 410, "248K case: nine generated tokens; not a sustained decode measurement.", 12)]
+save("occupied-context.svg", p)
