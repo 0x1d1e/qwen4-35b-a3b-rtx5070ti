@@ -1,0 +1,34 @@
+{
+  "wave": "46",
+  "date": "2026-12-08",
+  "engine": "qwen4_fast_iq (Wave 42 SM 12.0)",
+  "model": "GSQ-RCO-Sub10G-MTP (BF16 UVA uint4 embed) + DFlash2 Q8_0",
+  "context": 262144,
+  "kv": "int4",
+  "vram_before_mib": 995,
+  "vram_after_mib": 12712,
+  "proc_vram_mib": 11717,
+  "proc_vram_gib": 11.44,
+  "code_edit_1k": {
+    "n_tok": 1024,
+    "pf_tps": 2069.1,
+    "dec_tps": 421.7,
+    "wall_tps": 411.9,
+    "avg_acc": 4.755,
+    "power_w": 189.06,
+    "wall_sec": 2.49
+  },
+  "niah_248k": {
+    "n_tok": 9,
+    "pf_tps": 4412.9,
+    "dec_tps": 186.9,
+    "wall_tps": 0.2,
+    "avg_acc": 3.333,
+    "power_w": 207.93,
+    "wall_sec": 57.65,
+    "prompt_tokens": 253952,
+    "needle": "GARNET-9041",
+    "pass": true,
+    "output": "GARNET-9041"
+  }
+}
