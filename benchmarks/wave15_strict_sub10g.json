@@ -1,0 +1,58 @@
+{
+  "quality_4core": [
+    {
+      "id": "coding/merge_sorted",
+      "pass": true,
+      "tps": 266.81
+    },
+    {
+      "id": "math/average_speed",
+      "pass": true,
+      "tps": 284.5
+    },
+    {
+      "id": "tool/weather_paris",
+      "pass": true,
+      "tps": 177.03
+    },
+    {
+      "id": "structured/person",
+      "pass": true,
+      "tps": 233.76
+    }
+  ],
+  "strict_sub10g": [
+    {
+      "ncmoe": 8,
+      "cache_mib": 256,
+      "rust_1k": {
+        "decode": 132.91,
+        "wall": 123.23,
+        "acc": 48.5,
+        "gpu": "11471, 137.56, 49"
+      },
+      "code_edit_1k": {
+        "decode": 168.11,
+        "wall": 155.89,
+        "acc": 71.1,
+        "gpu": "11492, 132.53, 50"
+      }
+    },
+    {
+      "ncmoe": 12,
+      "cache_mib": 256,
+      "rust_1k": {
+        "decode": 92.96,
+        "wall": 88.05,
+        "acc": 44.4,
+        "gpu": "10616, 120.11, 50"
+      },
+      "code_edit_1k": {
+        "decode": 127.92,
+        "wall": 120.34,
+        "acc": 66.3,
+        "gpu": "10609, 120.79, 51"
+      }
+    }
+  ]
+}
