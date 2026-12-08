@@ -30,18 +30,12 @@ Measured on RTX 5070 Ti 16 GB (`sm_120a`), i7-14700F, 48 GB RAM, WSL2 Linux 6.18
 ## Quick Start
 
 ```bash
-# 1. Build vendored llama.cpp for sm_120a (12-core cap)
-./scripts/build.sh
-
-# 2. Optional: build patched qwen4_fast_iq (required for qwen4fast presets)
+# 1. Setup & compile patched qwen4_fast_iq (sm_120a) + pack weights
 ./scripts/setup_qwen4_fast.sh
 
-# 3. Serve OpenAI-compatible API on http://127.0.0.1:8080/v1
-./scripts/launch.sh qwen4fast        # 10.70 GiB, 424.5 CODE_EDIT_1K / 380.4 RUST_1K (128K ctx)
-./scripts/launch.sh qwen4fast-sub10g #  9.93 GiB, 402.3 CODE_EDIT_1K (16K ctx)
-./scripts/launch.sh flagship         # 10.56 GiB, 360.9 CODE_EDIT_1K / 555.5 AGENTIC_EDIT (256K ctx)
-./scripts/launch.sh sub10g           #  9.87 GiB, 333.4 SUSTAINED_2K (128K ctx)
-./scripts/launch.sh quality          # 13.51 GiB, official GSQ-RCO-IQ2_S (256K ctx)
+# 2. Serve OpenAI-compatible API on http://127.0.0.1:8080/v1
+./scripts/launch.sh                  # 128K ctx (10.70 GiB, 424.5 CODE_EDIT_1K / 380.4 RUST_1K / 359.9 2K)
+MAX_SEQ=262144 ./scripts/launch.sh   # 256K ctx (11.44 GiB, 421.7 CODE_EDIT_1K, 248K NIAH PASS)
 ```
 
 ## Documentation & Provenance
