@@ -1,0 +1,48 @@
+{
+  "wave": "32-37",
+  "date": "2026-12-08",
+  "commit_engine": "8ed1c60",
+  "vram_accounting": "Live before/after nvidia-smi delta in MiB (1 GiB = 1024 MiB); zero hardcoded desktop subtraction.",
+  "determinism_and_parity": {
+    "root_cause_fixed": "mmf.cuh:217 split_k=4 FP atomicAdd on ssm_beta_alpha (30 GDN layers) gated off by default via GGML_CUDA_MMF_SPLIT_K",
+    "no_spec_3x_plus_host_ple_md5": "f8f55886f6437bc0ae1ebd7169123087 (4/4 identical)",
+    "dflash2_repeatability_256tok_62_rollbacks": "exact_text=True, max_lp_diff=0.00000000, acc=192/434",
+    "dflash2_vs_host_gather_ple_3prompts": "exact_text=True (3/3)",
+    "async_h2d_ring_vs_sync_h2d": "exact_text=True (code_edit_1k & sustained_2k)",
+    "context_boundary_truncation_1024": "exact_text=True (n_tokens=1023, truncated=1, acc=387/784)",
+    "batch1_vs_batch8_note": "tok 1 shifts 0.0087 logprob pre-rollback due to MMVQ(batch=1) vs MMQ/MMF(batch=8) accumulation order; zero cumulative GDN/KV rollback drift across 62 rollbacks."
+  },
+  "optimizations_verified": [
+    "GGML_CUDA_GRAPH_CHUNK_SIZE=0 default: collapses 16.5 cudaGraphLaunch/cycle (2.20 ms WDDM tax) into 2 launches (-0.57 ms/cyc)",
+    "GGML_CUDA_ASYNC_SET_TENSOR=1 (4 MiB pinned H2D ring + cudaStreamWaitEvent): eliminates 39.5 blocking cudaStreamSynchronize/cycle, set_inp 0.901 -> 0.206 ms (-0.83 to -0.90 ms/cyc, +20 tok/s)",
+    "Fixed batch=8 (--spec-draft-n-max 7) beats fixed b4 (268.0), b6 (335.5), and ecospec variable buckets (237.4) on CODE_EDIT_1K (352.2 tok/s)",
+    "Rejected regressions: mmvf_thin_1 (+0.6 to +2.1 ms/cyc slower, reverted), d2t40k (-0.79 dl loss, rejected)"
+  ],
+  "results": {
+    "flagship_sub10g_c128k_b8": {
+      "model": "GSQ-RCO-Sub10G-MTP", "draft": "DFlash2 Q8_0", "ctx": 131072,
+      "proc_vram_mib": 10375, "proc_vram_gib": 10.132,
+      "code_edit_1k_decode": 352.22, "sustained_2k_decode": 350.93, "sustained_2k_wall": 328.66, "ms_per_cycle": 14.23
+    },
+    "flagship_sub10g_c256k_allmmq1": {
+      "model": "GSQ-RCO-Sub10G-MTP", "draft": "DFlash2 Q8_0", "ctx": 262144,
+      "proc_vram_mib": 10905, "proc_vram_gib": 10.649,
+      "code_edit_1k_decode": 312.05, "sustained_2k_decode": 347.38, "sustained_2k_wall": 330.51, "ms_per_cycle": 14.88
+    },
+    "flagship_sub10g_c256k_mmvq": {
+      "model": "GSQ-RCO-Sub10G-MTP", "draft": "DFlash2 Q8_0", "ctx": 262144,
+      "proc_vram_mib": 10816, "proc_vram_gib": 10.562,
+      "rust_1k_decode": 183.77, "code_edit_1k_decode": 344.68, "code_edit_1k_wall": 301.44, "sustained_2k_decode": 321.70, "sustained_2k_wall": 302.93
+    },
+    "sub10g_strict_c128k_q4": {
+      "model": "GSQ-RCO-Sub10G-MTP", "draft": "DFlash2 Q4_0", "ctx": 131072, "ram_experts": 0,
+      "proc_vram_mib": 10103, "proc_vram_gib": 9.866,
+      "code_edit_1k_decode": 330.33, "code_edit_1k_wall": 291.38, "sustained_2k_decode": 333.43, "sustained_2k_wall": 314.49, "ms_per_cycle": 14.06
+    },
+    "quality_iq2s_c256k": {
+      "model": "GSQ-RCO-IQ2_S", "draft": "DFlash2 Q8_0", "ctx": 262144,
+      "proc_vram_mib": 13832, "proc_vram_gib": 13.508,
+      "code_edit_1k_decode": 312.22, "code_edit_1k_wall": 278.63, "sustained_2k_decode": 328.58, "sustained_2k_wall": 315.95
+    }
+  }
+}

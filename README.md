@@ -4,8 +4,8 @@
 
 **Single-machine Qwen4-35B-A3B inference stack tuned exclusively for RTX 5070 Ti 16GB (Blackwell SM 12.0).**
 
-[![Peak Decode](https://img.shields.io/badge/CODE__EDIT__1K-323.2_tok%2Fs-58a6ff?style=flat-square)](docs/benchmarks.md)
-[![Sustained 2K](https://img.shields.io/badge/Sustained_2K-328.6_tok%2Fs-3fb950?style=flat-square)](docs/benchmarks.md)
+[![Peak Decode](https://img.shields.io/badge/CODE__EDIT__1K-352.2_tok%2Fs-58a6ff?style=flat-square)](docs/benchmarks.md)
+[![Sustained 2K](https://img.shields.io/badge/Sustained_2K-350.9_tok%2Fs-3fb950?style=flat-square)](docs/benchmarks.md)
 [![Context](https://img.shields.io/badge/Context-256K_(64K_NIAH_PASS)-d2a8ff?style=flat-square)](docs/benchmarks.md)
 [![Target](https://img.shields.io/badge/Target-RTX_5070_Ti_sm__120a-76b900?style=flat-square)](#hardware--provenance)
 
@@ -23,15 +23,15 @@ No portability layers, no multi-GPU abstractions, no projections. Every number b
 
 ## Benchmarks
 
-All runs on RTX 5070 Ti 16GB (896 GB/s GDDR7, 70 SMs, `sm_120a`), i7-14700F, 48 GB RAM, WSL2 Linux 6.18. `Process VRAM` subtracts the ~1,266 MiB WSL2 desktop baseline from `nvidia-smi` total.
+All runs on RTX 5070 Ti 16GB (896 GB/s GDDR7, 70 SMs, `sm_120a`), i7-14700F, 48 GB RAM, WSL2 Linux 6.18. `Process VRAM` is measured via live `before`/`after` `nvidia-smi` delta in `MiB`/`GiB` (`1 GiB = 1024 MiB`, zero hardcoded desktop offset).
 
 | Configuration | Context | `RUST_1K` (Wall) | `CODE_EDIT_1K` (Wall) | Process VRAM | Power | Verification |
 |---|---:|---:|---:|---:|---:|---|
 | **Basalt `v0.7.1`** (`NVFP4.basalt`, `spec=8`, `q4_0` KV, `+8.0 GiB` RAM) | **256K** | **253.9** (243.5) | **348.2** (323.0) | ~14.3 GiB | 186 W | **Sustained 2K: `358.0`** (`346.4` wall); only `205 MiB` VRAM free |
-| **Centurion `flagship`** (`Sub10G-MTP`, **DFlash2 `hc_mix`**, `all-MMQ`) | **256K** | **230.6** (210.0) | **323.2** (295.5) | **~11.1 GiB** | **172 W** | **Sustained 2K: `317.0`** (`304.6` wall, `dl=4.80`); **8K/32K/64K NIAH PASS** |
-| **Centurion `quality`** (`GSQ-RCO-IQ2_S`, **DFlash2 `hc_mix`**, `-t 8`, warm PLE) | **256K** | **224.6** (206.3) | **310.6** (290.2) | ~13.6 GiB | 173 W | **Sustained 2K: `328.6`** (`316.0` wall, **`dl=5.31`**); BF16-calibrated GSQ-RCO |
+| **Centurion `flagship`** (`Sub10G-MTP`, **DFlash2 `Q8_0`**, `chunk=0` + async H2D) | **256K** | **230.6** (210.0) | **344.7–352.2** (301.4) | **10.56 GiB** | **172 W** | **Sustained 2K: `347.4–350.9`** (`330.5` wall, `14.23 ms/cyc`); **0 RAM experts** |
+| **Centurion `quality`** (`GSQ-RCO-IQ2_S`, **DFlash2 `Q8_0`**, `chunk=0` + async H2D) | **256K** | **224.6** (206.3) | **312.2** (278.6) | **13.51 GiB** | 173 W | **Sustained 2K: `328.6`** (`316.0` wall, **`dl=5.31`**); BF16-calibrated GSQ-RCO |
 | **Centurion `L4-Fast-NVFP4` + DFlash2(`Q4_0`)** | **256K** | 153.1 (142.6) | 201.9 (188.1) | ~10.5 GiB | 163 W | `9/10`, PPL `1.476`; 8K/32K PASS, 64K FAIL (double-quant) |
-| **Centurion `sub10g`** (`Sub10G-MTP`, `-ncmoe 3`, `MTP_CTX=8K`, FH32) | **256K** | 148.2 (137.7) | **226.2** (207.6) | **~9.9 GiB** | 155 W | Strictly `<10 GB` process VRAM, **64K NIAH PASS** (`EMERALD-9042`) |
+| **Centurion `sub10g`** (`Sub10G-MTP`, **DFlash2 `Q4_0`**, `-ot token_embd=CPU`) | **128K** | 189.0 (174.3) | **330.3** (291.4) | **9.87 GiB** | 168 W | Strictly `<=10.0 GiB` (`10,103 MiB`), **Sustained 2K: `333.4`** (`314.5` wall), **0 RAM experts** |
 | **Strata `0.1.75.1`** (`Q4_K_M`, `--spec 2` MTP, `int8` KV) | 16K | 123.7 (97.5) | 140.3 (105.9) | ~13.6 GiB | 175 W | Reference competitor |
 | **llama.cpp `Q4_K_M`** (`-ncmoe 40`, no draft) | 128K | 71.0 | 69.5 | ~13.9 GiB | 125 W | Baseline |
 
@@ -65,24 +65,22 @@ python3 scripts/build_flashhead.py \
 
 ### 3. Run
 
-**Flagship (`270.6 tok/s`, 256K capacity, ~11.0 GiB process VRAM):**
+**Flagship (`344.7–352.2 CODE_EDIT_1K`, `347.4–350.9` sustained 2K, 256K ctx, `10.56 GiB` process VRAM):**
 
 ```bash
-LLAMA_FLASHHEAD_PATH=$PWD/models/FlashHead/gsq-rco-c1024-m243.fh.gguf \
-LLAMA_FLASHHEAD_PROBES=32 LLAMA_KV_RESIDENT=8192 \
-GGML_CUDA_SM120_MMVQ_MAX_Q2K=1 GGML_CUDA_SM120_MMVQ_MAX_Q4_0=1 \
-GGML_CUDA_SM120_MMVQ_MAX_Q6K=1 GGML_CUDA_SM120_MMID_MAX=0 \
+LLAMA_KV_RESIDENT=8192 GGML_CUDA_SM120_MMID_MAX=-1 \
+GGML_CUDA_GRAPH_FAST_REPLAY=1 GGML_CUDA_GRAPH_CHUNK_SIZE=0 GGML_CUDA_ASYNC_SET_TENSOR=1 \
 ./engines/llama.cpp/build-sm120/bin/llama-server \
   -m models/GSQ-RCO-Sub10G-MTP/Qwen4-35B-A3B-GSQ-RCO-Sub10G-MTP.gguf \
   -c 262144 -ngl 99 -ncmoe 0 -fa on -ctk q4_0 -ctv q4_0 -ctkd q4_0 -ctvd q4_0 \
-  -b 512 -ub 256 -np 1 -bs -ot "token_embd=CPU" \
-  --spec-type draft-mtp --spec-draft-n-max 4
+  -t 8 -tb 12 -b 128 -ub 64 -np 1 -bs -ot "token_embd=CUDA0" \
+  --spec-type draft-dflash2 -md models/DFlash2/dflash2-Qwen4-35B-A3B-Q8_0.gguf -ngld 99 --spec-draft-n-max 7
 ```
 
 Or use the built-in launcher presets:
 
 ```bash
-./scripts/launch.sh flagship   # ~10.3 GiB process VRAM, 219.6 RUST_1K / 270.6 CODE_EDIT_1K
+./scripts/launch.sh flagship   # 10.56 GiB proc VRAM, 344.7-352.2 CODE_EDIT_1K / 347.4-350.9 2K (256K ctx)
 ./scripts/launch.sh sub10g     # ~9.9 GiB process VRAM (<10 GB strict), 226.2 CODE_EDIT_1K
 ./scripts/launch.sh quality    # ~13.6 GiB process VRAM, official GSQ-RCO-IQ2_S (259.8 CODE_EDIT_1K)
 ```
