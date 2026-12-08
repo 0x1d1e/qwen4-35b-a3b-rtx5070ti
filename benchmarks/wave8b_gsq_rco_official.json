@@ -1,0 +1,45 @@
+[
+  {
+    "name": "gsq_rco_iq2s_df2q4_vram100_256k",
+    "rust_1k": {
+      "n_pred": 1024,
+      "decode_tps": 149.56,
+      "wall_tps": 118.45,
+      "acc": 21.2,
+      "draft_acc": 611,
+      "draft_n": 2880,
+      "gpu_mib_w_c": "14482, 176.69, 52"
+    },
+    "code_edit_1k": {
+      "n_pred": 1024,
+      "decode_tps": 172.08,
+      "wall_tps": 165.35,
+      "acc": 26.9,
+      "draft_acc": 667,
+      "draft_n": 2483,
+      "gpu_mib_w_c": "14510, 177.65, 53"
+    },
+    "quality_tail": "d\": 175.33488582532888}, \"math\": {\"accuracy\": 0.0, \"accuracy_per_second\": 0.0, \"cases\": 1, \"completion_tokens\": 3, \"passed\": 0, \"scored\": 1, \"seconds\": 0.2134449139998651, \"tokens_per_second\": 14.055148674106595}, \"needle\": {\"accuracy\": 1.0, \"accuracy_per_second\": 0.822869256545873, \"cases\": 6, \"completion_tokens\": 84, \"passed\": 6, \"scored\": 6, \"seconds\": 7.291559323999991, \"tokens_per_second\": 11.52016959164222}, \"perplexity\": {\"accuracy\": null, \"accuracy_per_second\": null, \"cases\": 1, \"completion_tokens\": 64, \"passed\": 0, \"scored\": 0, \"seconds\": 0.9427752649999093, \"tokens_per_second\": 67.88468299495125}, \"structured\": {\"accuracy\": 1.0, \"accuracy_per_second\": 3.3542923157990643, \"cases\": 1, \"completion_tokens\": 25, \"passed\": 1, \"scored\": 1, \"seconds\": 0.29812547800020184, \"tokens_per_second\": 83.8573078949766}, \"tool\": {\"accuracy\": 1.0, \"accuracy_per_second\": 1.636762982427232, \"cases\": 1, \"completion_tokens\": 39, \"passed\": 1, \"scored\": 1, \"seconds\": 0.6109620089996497, \"tokens_per_second\": 63.83375631466205}}, \"cases\": 11, \"completion_tokens\": 329, \"passed\": 9, \"perplexity\": 2.153039772944601, \"scored\": 10, \"seconds\": 10.00705134699956, \"tokens_per_second\": 32.876817415216415}\n\n"
+  },
+  {
+    "name": "gsq_rco_iq2s_mtp2_vram100_256k",
+    "rust_1k": {
+      "n_pred": 1024,
+      "decode_tps": 185.03,
+      "wall_tps": 172.74,
+      "acc": 64.6,
+      "draft_acc": 576,
+      "draft_n": 892,
+      "gpu_mib_w_c": "15518, 168.56, 55"
+    },
+    "code_edit_1k": {
+      "n_pred": 1024,
+      "decode_tps": 211.56,
+      "wall_tps": 200.51,
+      "acc": 83.3,
+      "draft_acc": 639,
+      "draft_n": 767,
+      "gpu_mib_w_c": "15498, 165.87, 56"
+    }
+  }
+]
