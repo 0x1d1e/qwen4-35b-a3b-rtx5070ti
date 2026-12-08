@@ -347,7 +347,25 @@ bool ggml_cuda_should_use_mmvq(enum ggml_type type, int cc, int64_t ne11) {
         }
     }
     if (GGML_CUDA_CC_IS_NVIDIA(cc) && cc == GGML_CUDA_CC_BLACKWELL) {
-        switch (type) { // tuned on RTX 5090
+        // RTX 5070 Ti SM 12.0 tunable MMVQ->MMQ crossover (env override for fast A/B profiling)
+        static const int sm120_nvfp4_max = []() {
+            const char * e = std::getenv("GGML_CUDA_SM120_MMVQ_MAX_NVFP4");
+            return e ? std::atoi(e) : 2;
+        }();
+        static const int sm120_iq2_max = []() {
+            const char * e = std::getenv("GGML_CUDA_SM120_MMVQ_MAX_IQ2");
+            return e ? std::atoi(e) : 4;
+        }();
+        switch (type) {
+            case GGML_TYPE_NVFP4:
+            case GGML_TYPE_MXFP4:
+                return ne11 <= sm120_nvfp4_max;
+            case GGML_TYPE_IQ2_XXS:
+            case GGML_TYPE_IQ2_XS:
+            case GGML_TYPE_IQ2_S:
+            case GGML_TYPE_IQ3_XXS:
+            case GGML_TYPE_IQ3_S:
+                return ne11 <= sm120_iq2_max;
             case GGML_TYPE_Q2_K:
             case GGML_TYPE_Q3_K:
             case GGML_TYPE_Q4_K:
