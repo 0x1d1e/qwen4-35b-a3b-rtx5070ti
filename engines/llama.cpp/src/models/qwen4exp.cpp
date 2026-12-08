@@ -1821,10 +1821,15 @@ public:
 
     bool can_reuse(const llm_graph_params & params) override {
         mctx = static_cast<const llama_memory_hybrid_idx_context *>(params.mctx)->get_attn();
+        if (embd) {
+            return embd->ne[1] == params.ubatch.n_tokens;
+        }
         return rows->ne[0] == (int64_t) model.hparams.ple_n_heads * params.ubatch.n_tokens;
     }
 
     ggml_tensor * rows = nullptr;   // I32 [ple_n_heads * n_tokens]
+    ggml_tensor * embd = nullptr;   // F32 [ple_head_dim * ple_n_heads, n_tokens] (host-gathered, splits=1)
+    std::vector<float> embd_buf;
 
     const llama_model & model;
 
@@ -1905,6 +1910,31 @@ void llm_graph_input_qwen4exp_ple::set_input(const llama_ubatch * ubatch) {
         }
     }
 
+    if (embd) {
+        ggml_tensor * ple = model.per_layer_tok_embd;
+        const int64_t head_dim = hparams.ple_head_dim;
+        const size_t  n_rows   = idx.size();
+        embd_buf.resize(n_rows * (size_t) head_dim);
+        const auto * traits = ggml_get_type_traits(ple->type);
+        const char * base   = (const char *) ple->data;
+        const size_t stride = ple->nb[1];
+        for (size_t r = 0; r < n_rows; ++r) {
+            const int32_t row = idx[r];
+            float * dst = embd_buf.data() + r * (size_t) head_dim;
+            if (ple->type == GGML_TYPE_F32) {
+                std::memcpy(dst, base + (size_t) row * stride, (size_t) head_dim * sizeof(float));
+            } else {
+                traits->to_float(base + (size_t) row * stride, dst, head_dim);
+            }
+        }
+        if (model.per_layer_tok_embd_s) {
+            const float sc = model.per_layer_tok_embd_scale;
+            for (float & v : embd_buf) { v *= sc; }
+        }
+        ggml_backend_tensor_set(embd, embd_buf.data(), 0, embd_buf.size() * sizeof(float));
+        return;
+    }
+
     ggml_backend_tensor_set(rows, idx.data(), 0, idx.size()*ggml_element_size(rows));
 }
 
@@ -1952,6 +1982,22 @@ ggml_tensor * llama_model_qwen4exp::graph::build_inp_ple(
 
     // the attention cells see every ubatch regardless of the layer types
     auto ple_inp = std::make_unique<llm_graph_input_qwen4exp_ple>(model, mctx_hyb->get_attn());
+
+    // Centurion SM120: pre-gather CPU-mapped PLE rows in set_input() so the target graph stays splits=1 (single CUDA graph)
+    static const bool ple_host_gather = std::getenv("LLAMA_PLE_GRAPH_GATHER") == nullptr;
+    ggml_tensor * ple_w = model.per_layer_tok_embd;
+    const bool can_host_gather = ple_host_gather && ple_w && ple_w->data != nullptr &&
+        (ple_w->type == GGML_TYPE_F32 || ggml_get_type_traits(ple_w->type)->to_float != nullptr) &&
+        (!ple_w->buffer || ggml_backend_buffer_is_host(ple_w->buffer));
+
+    if (can_host_gather) {
+        ple_inp->embd = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, hparams.ple_head_dim * n_heads, n_tokens);
+        ggml_set_input(ple_inp->embd);
+        ggml_tensor * emb = ple_inp->embd;
+        res->add_input(std::move(ple_inp));
+        cb(emb, "ple_embd", -1);
+        return emb;
+    }
 
     ple_inp->rows = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, n_heads * n_tokens);
     ggml_set_input(ple_inp->rows);
