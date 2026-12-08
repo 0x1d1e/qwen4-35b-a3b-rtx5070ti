@@ -35,42 +35,42 @@ THEMES = {
 }
 
 BARS = [
-    ("Basalt v0.7.1 NVFP4 (256K, ~14.3 GiB + 8G RAM)", 348.20, 253.90, "comp"),
-    ("Centurion Flagship + DF2 (256K, ~11.1 GiB)", 323.16, 230.59, "accent"),
-    ("Centurion GSQ-RCO + DF2 (256K, ~13.6 GiB)", 310.58, 224.56, "accent2"),
-    ("Centurion Strict <10GB (-ncmoe 3, 256K, ~9.9 GiB)", 226.15, 148.18, "sub10g"),
-    ("Strata 0.1.75.1 Q4_K_M + MTP (16K, ~13.6 GiB)", 140.30, 123.70, "comp"),
-    ("llama.cpp Q4_K_M baseline (128K, ~13.9 GiB)", 69.48, 71.01, "base"),
+    ("qwen4fast (Sub10G+DF2 Q8, 128K, 10.70 GiB)", 406.8, 364.0, "accent2"),
+    ("qwen4fast-sub10g (DF2 Q4, 16K, 9.93 GiB)", 402.3, 367.4, "sub10g"),
+    ("Centurion flagship (llama.cpp, 256K, 10.56 GiB)", 360.9, 230.6, "accent"),
+    ("Basalt v0.7.1 NVFP4 (256K, ~14.3 GiB + 8G RAM)", 348.2, 253.9, "comp"),
+    ("Centurion sub10g (llama.cpp, 128K, 9.87 GiB)", 330.3, 189.0, "sub10g"),
+    ("Strata 0.1.75.1 Q4_K_M + MTP (16K, ~13.6 GiB)", 140.3, 123.7, "comp"),
+    ("llama.cpp Q4_K_M baseline (128K, ~13.9 GiB)", 69.5, 71.0, "base"),
 ]
 
 PROGRESSION = [
-    ("Base Q4_K_M", 69.48),
-    ("NVFP4+Q2K", 138.39),
-    ("+DF2 SM120", 198.82),
-    ("L4-Fast", 201.89),
-    ("GSQ+MTP", 230.09),
-    ("+MMID=0 -bs", 246.85),
-    ("+FlashHead", 259.76),
-    ("Sub10G+FH32", 270.62),
-    ("DF2 hc_mix", 323.16),
+    ("Base Q4K", 69.5),
+    ("NVFP4", 138.4),
+    ("DF2 SM120", 198.8),
+    ("GSQ+MTP", 230.1),
+    ("Sub10G+FH", 270.6),
+    ("DF2 hc_mix", 323.2),
+    ("AsyncH2D", 352.2),
+    ("RegHoist", 360.9),
+    ("MegaGraph", 406.8),
 ]
 
 def make_bench_svg(mode: str) -> str:
     t = THEMES[mode]
-    W, H = 920, 390
-    x0, bar_max = 405, 450
-    vmax = 380.0
+    W, H = 920, 435
+    x0, bar_max = 415, 445
+    vmax = 430.0
     lines = [
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}">',
         f'<rect width="{W}" height="{H}" rx="12" fill="{t["bg"]}" stroke="{t["border"]}" stroke-width="1"/>',
-        f'<text x="24" y="34" fill="{t["text"]}" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="16" font-weight="700">Qwen4-35B-A3B Decode Throughput on RTX 5070 Ti 16GB (temp=0, 1K tokens)</text>',
-        f'<text x="24" y="54" fill="{t["muted"]}" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="12">Solid bar: CODE_EDIT_1K tok/s  |  Lower bar: RUST_1K tok/s  |  Process VRAM excludes ~1.27 GiB WSL2 desktop</text>',
+        f'<text x="24" y="34" fill="{t["text"]}" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="16" font-weight="700">Qwen4-35B-A3B Decode Throughput on RTX 5070 Ti 16GB (temp=0, 0-diff parity)</text>',
+        f'<text x="24" y="54" fill="{t["muted"]}" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="12">Solid bar: CODE_EDIT_1K tok/s  |  Lower bar: RUST_1K tok/s  |  VRAM = live before/after nvidia-smi delta</text>',
     ]
-    # Grid lines
-    for tick in [0, 100, 200, 300, 380]:
+    for tick in [0, 100, 200, 300, 400]:
         gx = x0 + (tick / vmax) * bar_max
-        lines.append(f'<line x1="{gx:.1f}" y1="72" x2="{gx:.1f}" y2="352" stroke="{t["grid"]}" stroke-width="1"/>')
-        lines.append(f'<text x="{gx:.1f}" y="370" text-anchor="middle" fill="{t["muted"]}" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11">{tick}</text>')
+        lines.append(f'<line x1="{gx:.1f}" y1="72" x2="{gx:.1f}" y2="395" stroke="{t["grid"]}" stroke-width="1"/>')
+        lines.append(f'<text x="{gx:.1f}" y="415" text-anchor="middle" fill="{t["muted"]}" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11">{tick}</text>')
 
     y = 84
     for label, edit_tps, rust_tps, col_key in BARS:
@@ -89,18 +89,18 @@ def make_bench_svg(mode: str) -> str:
 
 def make_prog_svg(mode: str) -> str:
     t = THEMES[mode]
-    W, H = 900, 260
-    x0, x1, y0, y1 = 92, 830, 58, 210
-    vmax = 340.0
+    W, H = 920, 270
+    x0, x1, y0, y1 = 88, 860, 58, 220
+    vmax = 430.0
     lines = [
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}">',
         f'<rect width="{W}" height="{H}" rx="12" fill="{t["bg"]}" stroke="{t["border"]}" stroke-width="1"/>',
-        f'<text x="24" y="32" fill="{t["text"]}" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="15" font-weight="700">Engineering Progression: 69.5 &#8594; 323.2 tok/s (CODE_EDIT_1K, 4.65x Speedup)</text>',
+        f'<text x="24" y="32" fill="{t["text"]}" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="15" font-weight="700">Engineering Progression: 69.5 &#8594; 406.8 tok/s (CODE_EDIT_1K, 5.85x Speedup, 0-diff parity)</text>',
     ]
-    for tick in [0, 100, 200, 300]:
+    for tick in [0, 100, 200, 300, 400]:
         gy = y1 - (tick / vmax) * (y1 - y0)
         lines.append(f'<line x1="{x0}" y1="{gy:.1f}" x2="{x1}" y2="{gy:.1f}" stroke="{t["grid"]}" stroke-width="1"/>')
-        lines.append(f'<text x="{x0 - 18}" y="{gy + 4:.1f}" text-anchor="end" fill="{t["muted"]}" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11">{tick}</text>')
+        lines.append(f'<text x="{x0 - 16}" y="{gy + 4:.1f}" text-anchor="end" fill="{t["muted"]}" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11">{tick}</text>')
 
     pts = []
     step = (x1 - x0) / (len(PROGRESSION) - 1)

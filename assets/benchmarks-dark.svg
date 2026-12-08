@@ -1,45 +1,50 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 390" width="920" height="390">
-<rect width="920" height="390" rx="12" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
-<text x="24" y="34" fill="#e6edf3" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="16" font-weight="700">Qwen4-35B-A3B Decode Throughput on RTX 5070 Ti 16GB (temp=0, 1K tokens)</text>
-<text x="24" y="54" fill="#8b949e" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="12">Solid bar: CODE_EDIT_1K tok/s  |  Lower bar: RUST_1K tok/s  |  Process VRAM excludes ~1.27 GiB WSL2 desktop</text>
-<line x1="405.0" y1="72" x2="405.0" y2="352" stroke="#21262d" stroke-width="1"/>
-<text x="405.0" y="370" text-anchor="middle" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11">0</text>
-<line x1="523.4" y1="72" x2="523.4" y2="352" stroke="#21262d" stroke-width="1"/>
-<text x="523.4" y="370" text-anchor="middle" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11">100</text>
-<line x1="641.8" y1="72" x2="641.8" y2="352" stroke="#21262d" stroke-width="1"/>
-<text x="641.8" y="370" text-anchor="middle" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11">200</text>
-<line x1="760.3" y1="72" x2="760.3" y2="352" stroke="#21262d" stroke-width="1"/>
-<text x="760.3" y="370" text-anchor="middle" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11">300</text>
-<line x1="855.0" y1="72" x2="855.0" y2="352" stroke="#21262d" stroke-width="1"/>
-<text x="855.0" y="370" text-anchor="middle" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11">380</text>
-<text x="393" y="99" text-anchor="end" fill="#e6edf3" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="12" font-weight="600">Basalt v0.7.1 NVFP4 (256K, ~14.3 GiB + 8G RAM)</text>
-<rect x="405" y="84" width="412.3" height="15" rx="3" fill="#6e7681"/>
-<text x="824.3" y="96" fill="#e6edf3" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11" font-weight="700">348.2</text>
-<rect x="405" y="102" width="300.7" height="11" rx="3" fill="#6e7681" fill-opacity="0.48"/>
-<text x="712.7" y="111" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,monospace" font-size="10.5">253.9</text>
-<text x="393" y="144" text-anchor="end" fill="#e6edf3" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="12" font-weight="600">Centurion Flagship + DF2 (256K, ~11.1 GiB)</text>
-<rect x="405" y="129" width="382.7" height="15" rx="3" fill="#58a6ff"/>
-<text x="794.7" y="141" fill="#e6edf3" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11" font-weight="700">323.2</text>
-<rect x="405" y="147" width="273.1" height="11" rx="3" fill="#58a6ff" fill-opacity="0.48"/>
-<text x="685.1" y="156" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,monospace" font-size="10.5">230.6</text>
-<text x="393" y="189" text-anchor="end" fill="#e6edf3" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="12" font-weight="600">Centurion GSQ-RCO + DF2 (256K, ~13.6 GiB)</text>
-<rect x="405" y="174" width="367.8" height="15" rx="3" fill="#3fb950"/>
-<text x="779.8" y="186" fill="#e6edf3" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11" font-weight="700">310.6</text>
-<rect x="405" y="192" width="265.9" height="11" rx="3" fill="#3fb950" fill-opacity="0.48"/>
-<text x="677.9" y="201" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,monospace" font-size="10.5">224.6</text>
-<text x="393" y="234" text-anchor="end" fill="#e6edf3" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="12" font-weight="600">Centurion Strict &lt;10GB (-ncmoe 3, 256K, ~9.9 GiB)</text>
-<rect x="405" y="219" width="267.8" height="15" rx="3" fill="#d2a8ff"/>
-<text x="679.8" y="231" fill="#e6edf3" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11" font-weight="700">226.2</text>
-<rect x="405" y="237" width="175.5" height="11" rx="3" fill="#d2a8ff" fill-opacity="0.48"/>
-<text x="587.5" y="246" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,monospace" font-size="10.5">148.2</text>
-<text x="393" y="279" text-anchor="end" fill="#e6edf3" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="12" font-weight="600">Strata 0.1.75.1 Q4_K_M + MTP (16K, ~13.6 GiB)</text>
-<rect x="405" y="264" width="166.1" height="15" rx="3" fill="#6e7681"/>
-<text x="578.1" y="276" fill="#e6edf3" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11" font-weight="700">140.3</text>
-<rect x="405" y="282" width="146.5" height="11" rx="3" fill="#6e7681" fill-opacity="0.48"/>
-<text x="558.5" y="291" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,monospace" font-size="10.5">123.7</text>
-<text x="393" y="324" text-anchor="end" fill="#e6edf3" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="12" font-weight="600">llama.cpp Q4_K_M baseline (128K, ~13.9 GiB)</text>
-<rect x="405" y="309" width="82.3" height="15" rx="3" fill="#484f58"/>
-<text x="494.3" y="321" fill="#e6edf3" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11" font-weight="700">69.5</text>
-<rect x="405" y="327" width="84.1" height="11" rx="3" fill="#484f58" fill-opacity="0.48"/>
-<text x="496.1" y="336" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,monospace" font-size="10.5">71.0</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 435" width="920" height="435">
+<rect width="920" height="435" rx="12" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
+<text x="24" y="34" fill="#e6edf3" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="16" font-weight="700">Qwen4-35B-A3B Decode Throughput on RTX 5070 Ti 16GB (temp=0, 0-diff parity)</text>
+<text x="24" y="54" fill="#8b949e" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="12">Solid bar: CODE_EDIT_1K tok/s  |  Lower bar: RUST_1K tok/s  |  VRAM = live before/after nvidia-smi delta</text>
+<line x1="415.0" y1="72" x2="415.0" y2="395" stroke="#21262d" stroke-width="1"/>
+<text x="415.0" y="415" text-anchor="middle" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11">0</text>
+<line x1="518.5" y1="72" x2="518.5" y2="395" stroke="#21262d" stroke-width="1"/>
+<text x="518.5" y="415" text-anchor="middle" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11">100</text>
+<line x1="622.0" y1="72" x2="622.0" y2="395" stroke="#21262d" stroke-width="1"/>
+<text x="622.0" y="415" text-anchor="middle" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11">200</text>
+<line x1="725.5" y1="72" x2="725.5" y2="395" stroke="#21262d" stroke-width="1"/>
+<text x="725.5" y="415" text-anchor="middle" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11">300</text>
+<line x1="829.0" y1="72" x2="829.0" y2="395" stroke="#21262d" stroke-width="1"/>
+<text x="829.0" y="415" text-anchor="middle" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11">400</text>
+<text x="403" y="99" text-anchor="end" fill="#e6edf3" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="12" font-weight="600">qwen4fast (Sub10G+DF2 Q8, 128K, 10.70 GiB)</text>
+<rect x="415" y="84" width="421.0" height="15" rx="3" fill="#3fb950"/>
+<text x="843.0" y="96" fill="#e6edf3" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11" font-weight="700">406.8</text>
+<rect x="415" y="102" width="376.7" height="11" rx="3" fill="#3fb950" fill-opacity="0.48"/>
+<text x="798.7" y="111" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,monospace" font-size="10.5">364.0</text>
+<text x="403" y="144" text-anchor="end" fill="#e6edf3" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="12" font-weight="600">qwen4fast-sub10g (DF2 Q4, 16K, 9.93 GiB)</text>
+<rect x="415" y="129" width="416.3" height="15" rx="3" fill="#d2a8ff"/>
+<text x="838.3" y="141" fill="#e6edf3" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11" font-weight="700">402.3</text>
+<rect x="415" y="147" width="380.2" height="11" rx="3" fill="#d2a8ff" fill-opacity="0.48"/>
+<text x="802.2" y="156" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,monospace" font-size="10.5">367.4</text>
+<text x="403" y="189" text-anchor="end" fill="#e6edf3" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="12" font-weight="600">Centurion flagship (llama.cpp, 256K, 10.56 GiB)</text>
+<rect x="415" y="174" width="373.5" height="15" rx="3" fill="#58a6ff"/>
+<text x="795.5" y="186" fill="#e6edf3" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11" font-weight="700">360.9</text>
+<rect x="415" y="192" width="238.6" height="11" rx="3" fill="#58a6ff" fill-opacity="0.48"/>
+<text x="660.6" y="201" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,monospace" font-size="10.5">230.6</text>
+<text x="403" y="234" text-anchor="end" fill="#e6edf3" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="12" font-weight="600">Basalt v0.7.1 NVFP4 (256K, ~14.3 GiB + 8G RAM)</text>
+<rect x="415" y="219" width="360.3" height="15" rx="3" fill="#6e7681"/>
+<text x="782.3" y="231" fill="#e6edf3" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11" font-weight="700">348.2</text>
+<rect x="415" y="237" width="262.8" height="11" rx="3" fill="#6e7681" fill-opacity="0.48"/>
+<text x="684.8" y="246" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,monospace" font-size="10.5">253.9</text>
+<text x="403" y="279" text-anchor="end" fill="#e6edf3" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="12" font-weight="600">Centurion sub10g (llama.cpp, 128K, 9.87 GiB)</text>
+<rect x="415" y="264" width="341.8" height="15" rx="3" fill="#d2a8ff"/>
+<text x="763.8" y="276" fill="#e6edf3" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11" font-weight="700">330.3</text>
+<rect x="415" y="282" width="195.6" height="11" rx="3" fill="#d2a8ff" fill-opacity="0.48"/>
+<text x="617.6" y="291" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,monospace" font-size="10.5">189.0</text>
+<text x="403" y="324" text-anchor="end" fill="#e6edf3" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="12" font-weight="600">Strata 0.1.75.1 Q4_K_M + MTP (16K, ~13.6 GiB)</text>
+<rect x="415" y="309" width="145.2" height="15" rx="3" fill="#6e7681"/>
+<text x="567.2" y="321" fill="#e6edf3" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11" font-weight="700">140.3</text>
+<rect x="415" y="327" width="128.0" height="11" rx="3" fill="#6e7681" fill-opacity="0.48"/>
+<text x="550.0" y="336" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,monospace" font-size="10.5">123.7</text>
+<text x="403" y="369" text-anchor="end" fill="#e6edf3" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="12" font-weight="600">llama.cpp Q4_K_M baseline (128K, ~13.9 GiB)</text>
+<rect x="415" y="354" width="71.9" height="15" rx="3" fill="#484f58"/>
+<text x="493.9" y="366" fill="#e6edf3" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11" font-weight="700">69.5</text>
+<rect x="415" y="372" width="73.5" height="11" rx="3" fill="#484f58" fill-opacity="0.48"/>
+<text x="495.5" y="381" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,monospace" font-size="10.5">71.0</text>
 </svg>
