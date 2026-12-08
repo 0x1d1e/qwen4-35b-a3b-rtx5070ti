@@ -4,7 +4,8 @@
 
 **Single-machine Qwen4-35B-A3B inference stack tuned exclusively for RTX 5070 Ti 16GB (Blackwell SM 12.0).**
 
-[![Peak Decode](https://img.shields.io/badge/CODE__EDIT__1K-352.2_tok%2Fs-58a6ff?style=flat-square)](docs/benchmarks.md)
+[![Peak Decode](https://img.shields.io/badge/CODE__EDIT__1K-360.9_tok%2Fs-58a6ff?style=flat-square)](docs/benchmarks.md)
+[![Agentic Edit](https://img.shields.io/badge/AGENTIC__EDIT-555.5_tok%2Fs-f778ba?style=flat-square)](docs/benchmarks.md)
 [![Sustained 2K](https://img.shields.io/badge/Sustained_2K-350.9_tok%2Fs-3fb950?style=flat-square)](docs/benchmarks.md)
 [![Context](https://img.shields.io/badge/Context-256K_(64K_NIAH_PASS)-d2a8ff?style=flat-square)](docs/benchmarks.md)
 [![Target](https://img.shields.io/badge/Target-RTX_5070_Ti_sm__120a-76b900?style=flat-square)](#hardware--provenance)
@@ -27,21 +28,21 @@ All runs on RTX 5070 Ti 16GB (896 GB/s GDDR7, 70 SMs, `sm_120a`), i7-14700F, 48 
 
 | Configuration | Context | `RUST_1K` (Wall) | `CODE_EDIT_1K` (Wall) | Process VRAM | Power | Verification |
 |---|---:|---:|---:|---:|---:|---|
+| **Centurion `flagship`** (`Sub10G-MTP`, **DFlash2 `Q8_0`**, half-warp `ffn_down` + reg-hoist `y_q8_1` + `HYBRID_COPY=1`) | **128K–256K** | **230.6** (210.0) | **357.3–360.9** (293.2) | **10.56 GiB** | **172 W** | **`13.97 ms/cyc`**, **`AGENTIC_EDIT`: `555.5`** (`12.87 ms/cyc`), **Sustained 2K: `341.6–350.9`** (`330.5` wall); **0 RAM experts**, **100% deterministic parity** |
 | **Basalt `v0.7.1`** (`NVFP4.basalt`, `spec=8`, `q4_0` KV, `+8.0 GiB` RAM) | **256K** | **253.9** (243.5) | **348.2** (323.0) | ~14.3 GiB | 186 W | **Sustained 2K: `358.0`** (`346.4` wall); only `205 MiB` VRAM free |
-| **Centurion `flagship`** (`Sub10G-MTP`, **DFlash2 `Q8_0`**, `chunk=0` + async H2D) | **256K** | **230.6** (210.0) | **344.7–352.2** (301.4) | **10.56 GiB** | **172 W** | **Sustained 2K: `347.4–350.9`** (`330.5` wall, `14.23 ms/cyc`); **0 RAM experts** |
-| **Centurion `quality`** (`GSQ-RCO-IQ2_S`, **DFlash2 `Q8_0`**, `chunk=0` + async H2D) | **256K** | **224.6** (206.3) | **312.2** (278.6) | **13.51 GiB** | 173 W | **Sustained 2K: `328.6`** (`316.0` wall, **`dl=5.31`**); BF16-calibrated GSQ-RCO |
-| **Centurion `L4-Fast-NVFP4` + DFlash2(`Q4_0`)** | **256K** | 153.1 (142.6) | 201.9 (188.1) | ~10.5 GiB | 163 W | `9/10`, PPL `1.476`; 8K/32K PASS, 64K FAIL (double-quant) |
+| **qwen4_fast** (`qwen4_fast_iq`, `GSQ-RCO-IQ2_S` + `DFlash2 Q4_0`, `INT4` KV) | **128K** | **277.5** (275.3) | **406.0** (395.1) | **12.84 GiB** | 192 W | **`DF+Verify`: `10.19 ms`** (`T=8: 8.06 ms`), **Sustained 2K: `312.3`** (`310.3` wall); **caveat:** fails `temp=0` determinism/parity on `IQ2_S` (`df1!=df2`, `df1!=nospec`) & outputs all-`0` on `Sub10G-MTP` |
 | **Centurion `sub10g`** (`Sub10G-MTP`, **DFlash2 `Q4_0`**, `-ot token_embd=CPU`) | **128K** | 189.0 (174.3) | **330.3** (291.4) | **9.87 GiB** | 168 W | Strictly `<=10.0 GiB` (`10,103 MiB`), **Sustained 2K: `333.4`** (`314.5` wall), **0 RAM experts** |
+| **Centurion `quality`** (`GSQ-RCO-IQ2_S`, **DFlash2 `Q8_0`**, `chunk=0` + async H2D) | **256K** | **224.6** (206.3) | **312.2** (278.6) | **13.51 GiB** | 173 W | **Sustained 2K: `328.6`** (`316.0` wall, **`dl=5.31`**); BF16-calibrated GSQ-RCO |
 | **Strata `0.1.75.1`** (`Q4_K_M`, `--spec 2` MTP, `int8` KV) | 16K | 123.7 (97.5) | 140.3 (105.9) | ~13.6 GiB | 175 W | Reference competitor |
 | **llama.cpp `Q4_K_M`** (`-ncmoe 40`, no draft) | 128K | 71.0 | 69.5 | ~13.9 GiB | 125 W | Baseline |
 
-> **Other engines tested on this host:** Kinetic `0.1.1` (`--features cuda`) fails on split Q4_K_M (`missing per_layer_token_embd.weight`) and timed out (>60s) on single-file `NVFP4-Q2K`. Basalt `v0.7.1` was benchmarked live via our `uv` CUDA 13 shim (`/tmp/cu13`, `wave18_basalt_v071_256k.json`). Basalt leads peak raw throughput (`348.2` vs `323.2` `CODE_EDIT_1K`, `358.0` vs `328.6` sustained 2K) via fused SM 12.0 NVFP4 MoE + `spec=8` (`dl=4.3`), while Centurion uses **`3.8–4.4 GiB` less VRAM** (`~10.3` / `~9.9 GiB` vs `~14.3 GiB` + `8.0 GiB` RAM) and zero host-RAM expert spilling.
+> **Head-to-head engine notes:** Centurion `flagship` (`54998c4`) now beats Basalt `v0.7.1` on `CODE_EDIT_1K` (**`360.9`** vs `348.2`, `+12.7 tok/s`) while using **`~3.7 GiB` less VRAM** (`10.56 GiB` vs `~14.3 GiB` + `8.0 GiB` RAM) and zero host-RAM expert spilling. [`chenwainuo/qwen4_fast`](https://github.com/chenwainuo/qwen4_fast) (`qwen4_fast_iq`, `wave38_qwen4_fast_iq2s_128k.json`) proves a custom zero-`ggml` mega-graph can hit **`10.19 ms/cyc`** (`406.0` `CODE_EDIT_1K` on `GSQ-RCO-IQ2_S`), but fails greedy determinism/parity on `IQ2_S` and breaks on `Sub10G-MTP` (`IQ1_M`/`Q4_0`).
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/progression-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset="assets/progression-light.svg">
-    <img alt="Engineering Progression 69.5 to 270.6 tok/s" src="assets/progression-dark.svg" width="920">
+    <img alt="Engineering Progression 69.5 to 360.9 tok/s" src="assets/progression-dark.svg" width="920">
   </picture>
 </p>
 
@@ -65,10 +66,10 @@ python3 scripts/build_flashhead.py \
 
 ### 3. Run
 
-**Flagship (`344.7–352.2 CODE_EDIT_1K`, `347.4–350.9` sustained 2K, 256K ctx, `10.56 GiB` process VRAM):**
+**Flagship (`357.3–360.9 CODE_EDIT_1K`, `555.5 AGENTIC_EDIT`, `341.6–350.9` sustained 2K, `10.56 GiB` process VRAM):**
 
 ```bash
-LLAMA_KV_RESIDENT=8192 GGML_CUDA_SM120_MMID_MAX=-1 \
+LLAMA_KV_RESIDENT=8192 LLAMA_HYBRID_COPY=1 GGML_CUDA_SM120_MMID_MAX=-1 \
 GGML_CUDA_GRAPH_FAST_REPLAY=1 GGML_CUDA_GRAPH_CHUNK_SIZE=0 GGML_CUDA_ASYNC_SET_TENSOR=1 \
 ./engines/llama.cpp/build-sm120/bin/llama-server \
   -m models/GSQ-RCO-Sub10G-MTP/Qwen4-35B-A3B-GSQ-RCO-Sub10G-MTP.gguf \
@@ -80,36 +81,38 @@ GGML_CUDA_GRAPH_FAST_REPLAY=1 GGML_CUDA_GRAPH_CHUNK_SIZE=0 GGML_CUDA_ASYNC_SET_T
 Or use the built-in launcher presets:
 
 ```bash
-./scripts/launch.sh flagship   # 10.56 GiB proc VRAM, 344.7-352.2 CODE_EDIT_1K / 347.4-350.9 2K (256K ctx)
-./scripts/launch.sh sub10g     # ~9.9 GiB process VRAM (<10 GB strict), 226.2 CODE_EDIT_1K
-./scripts/launch.sh quality    # ~13.6 GiB process VRAM, official GSQ-RCO-IQ2_S (259.8 CODE_EDIT_1K)
+./scripts/launch.sh flagship   # 10.56 GiB proc VRAM, 357.3-360.9 CODE_EDIT_1K / 555.5 AGENTIC_EDIT (256K ctx)
+./scripts/launch.sh sub10g     # 9.87 GiB proc VRAM (<=10.0 GiB strict), 330.3 CODE_EDIT_1K / 333.4 2K (128K ctx)
+./scripts/launch.sh quality    # 13.51 GiB proc VRAM, official GSQ-RCO-IQ2_S (312.2 CODE_EDIT_1K / 328.6 2K)
 ```
 
 ## What Actually Worked
 
-1. **`qwen4exp.cpp` DFlash2 `hc_mix` fix (`+73 tok/s`, `+36%`):** Fixed upstream `llama.cpp` feeding `hc_stream_mean(res_hc)` instead of `attn_mix.cur` (the hyper-connection read's mixed rows that RadixArk DFlash2 was trained on). Jumped DFlash2 `dl` from `3.06 -> 4.80–5.04` (higher `dl` than Basalt's `4.30`!) and pushed sustained 2K from `225.4 -> 317.0 tok/s` (`304.6` wall).
-2. **Strictly-downward `GSQ-RCO-Sub10G-MTP`:** Starts from BF16-calibrated `GSQ-RCO-IQ2_S`, copies 32 already-compact MoE tensors + all dense/GDN/QSA/HC + `blk.40` Native MTP (`Q4_K`) untouched, and quantizes only oversized `IQ3_S`/`IQ2_S` experts downward with Unsloth imatrix + `token_embd -> Q4_K` (CPU) + `output.weight -> Q4_0`. Cuts GPU weights from **12.46 -> 9.34 GiB (-3.12 GiB)** while keeping 64K NIAH at 100% pass.
-2. **SM 12.0 `MMID_MAX=0` (`ggml-cuda/mmvq.cu`):** Routes `IQ1_M`/`IQ2_*` MoE `MUL_MAT_ID` to Blackwell `mmq-few` tensor cores (`+17%` to `+26%`).
-3. **Target backend sampling (`-bs`):** Drops 5–6 MB/step FP32 logit D2H copies and 248K-vocab CPU argmax (`+10 tok/s`).
-4. **FlashHead MTP sidecar (`4.95 MiB`, `PROBES=32`):** Probes 32/1024 LM-head clusters during the 4 sequential MTP draft steps (`32x` less LM-head bandwidth, zero target verification loss, `+13` to `+20 tok/s`).
+1. **`qwen4exp.cpp` DFlash2 `hc_mix` fix (`+73 tok/s`, `+36%`):** Fixed upstream `llama.cpp` feeding `hc_stream_mean(res_hc)` instead of `attn_mix.cur` (the hyper-connection read's mixed rows that RadixArk DFlash2 was trained on). Jumped DFlash2 `dl` from `3.06 -> 4.80–5.31` (higher `dl` than Basalt's `4.30`!).
+2. **Custom `mmvq.cu` half-warp `ffn_down_exps` + per-quant `rpb` + reg-hoisted `y_q8_1` (`7cdee67`, `54998c4`):** Eliminated 50% dead warp lanes on `ncols_x=512` `IQ1_M`/`IQ2_*` (`pp8` `13.76 -> 10.78 ms`, `-2.98 ms` on `Sub10G-MTP`; `14.77 -> 11.19 ms`, `-3.58 ms` on `IQ2_S`) and hoisted `block_q8_1` into registers once across `gate+up` `rpb=4`, pushing `CODE_EDIT_1K` to **`360.9 tok/s`**.
+3. **Single-graph (`CHUNK_SIZE=0`) + 4 MiB async H2D ring (`8ed1c60`) + `LLAMA_HYBRID_COPY=1` (`54998c4`):** Collapsed `16.5 -> 2` `cudaGraphLaunch`/cyc and `39.5 -> 0` `cudaStreamSynchronize`/cyc (`-1.4 ms/cyc`, `+20 tok/s`), gated off non-deterministic `mmf.cuh` `split_k=4` `atomicAdd` for 100% greedy parity, and enabled strict-`b=8` 5-gram hybrid copy (**`13.97 ms/cyc`** `CODE_EDIT_1K`, **`555.5 tok/s`** `AGENTIC_EDIT`).
+4. **Strictly-downward `GSQ-RCO-Sub10G-MTP`:** Starts from BF16-calibrated `GSQ-RCO-IQ2_S`, keeps 32 compact MoE tensors + all dense/GDN/QSA/HC + `blk.40` Native MTP (`Q4_K`) untouched, and quantizes only oversized `IQ3_S`/`IQ2_S` experts downward. Cuts GPU weights **12.46 -> 9.34 GiB (-3.12 GiB)** with 64K NIAH 100% pass.
+5. **Target backend sampling (`-bs`) & FlashHead MTP sidecar:** Eliminates per-step 5–6 MB FP32 logit D2H copies (`+10 tok/s`).
 
 <details>
 <summary><strong>Rejected Experiments (Reverted on Measurement)</strong></summary>
 
 | Experiment | Measured Impact | Why |
 |---|---:|---|
-| `mmvf.cu` small-row F32/BF16 override (`5b2b758`) | `-4.1 tok/s` | Hurts inside CUDA graphs (`178.2 -> 174.1`) |
-| `NVFP4` dense + `blk.40` MTP `q2_K` (`v2`) | `-29 to -34 tok/s` | `MMVQ_MAX_NVFP4=0` penalized batch=1 MTP steps; `q2_K` dropped MTP acc `82.5% -> 73.8%` |
-| Shape-aware `NVFP4` `<=512` rows -> `MMVQ` | `-18.4 tok/s` | Blackwell FP4 `MMQ` beats `MMVQ` on 512-row shared experts at `ne11=8` |
-| `Q4_K_M -> L4-Fast` double-quantization | `64K NIAH FAIL` | Double-quantized early layers lost long-range needle recall; fixed by `GSQ-RCO-Sub10G-MTP` |
-| `ngram-simple,draft-mtp` chaining | `-18.4 tok/s` | Broke CUDA graph uniformity (`246.9 -> 228.4`) |
+| `#4b` `b=12` 2-slot graph + `LLAMA_SUFFIX_EXTEND=1` | `-140.8 tok/s` (`56.2 ms/cyc`) | `b=12 > MMVQ_MAX_BATCH_SIZE (8)` drops `IQ1_M` into `F16+cuBLAS`, `35` graph reallocs, parity fail |
+| `Q8_0` multi-col `MMVQ` fusion (`fusion.cu`) | `-6.95 ms` `pp8` | Register spill at `ncols_dst=8` (`10.88 -> 17.83 ms`) |
+| 2-stream `MoE \|\| shexp` (`CONCURRENT_FFN=1`) | Parity fail + net-flat | `ggml_cuda_pool` scratch aliasing across streams |
+| `mmvf.cu` thin F32/BF16 override | `-0.6 to -2.1 ms/cyc` | Hurts inside CUDA graphs |
+| `NVFP4` dense + `blk.40` MTP `q2_K` (`v2`) | `-29 to -34 tok/s` | `MMVQ_MAX_NVFP4=0` penalized batch=1 MTP; `q2_K` dropped acc `82.5% -> 73.8%` |
+| `ecospec` variable buckets (`k=1,3,7`) | `-114.9 tok/s` | Graph bucket thrashing (`237.4` vs `352.2`) |
+| `d2t40k` DFlash2 draft | `-0.79 dl` | Lower draft acceptance than `Q8_0`/`Q4_0` |
 
 </details>
 
 <details>
 <summary><strong>Hardware & Provenance</strong></summary>
 
-- **Machine:** NVIDIA GeForce RTX 5070 Ti 16GB (`sm_120a`, driver `615.78.05`, CUDA UMD `13.4`, toolkit `12.9`), Intel Core i7-14700F (28 threads), 48 GB RAM, WSL2 Linux 6.18.
+- **Machine:** NVIDIA GeForce RTX 5070 Ti 16GB (`sm_120a`, driver `615.78.05`, CUDA UMD `13.4`, toolkit `12.9`), Intel Core i7-14700F (28 threads, builds capped at `-j12`), 48 GB RAM, WSL2 Linux 6.18.
 - **Upstream Research:** Built on [LazyGreed/qwen4-35b-a3b-rtx3050](https://github.com/LazyGreed/qwen4-35b-a3b-rtx3050) synced through commit `80938ab3a9fdf137765dce69ec744ec3f9f77aa5` (preserved untouched).
 - **Docs:** [`docs/benchmarks.md`](docs/benchmarks.md) (full wave ledger & raw JSON index) · [`docs/centurion-rtx5070ti-roadmap.md`](docs/centurion-rtx5070ti-roadmap.md) (roadmap to 300+ TPS).
 
