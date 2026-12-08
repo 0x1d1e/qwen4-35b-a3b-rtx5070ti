@@ -17,7 +17,7 @@ No portability layers, no multi-GPU abstractions, no projections. Every number b
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/benchmarks-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset="assets/benchmarks-light.svg">
-    <img alt="Qwen4-35B-A3B RTX 5070 Ti Decode Throughput" src="assets/benchmarks-dark.svg" width="860">
+    <img alt="Qwen4-35B-A3B RTX 5070 Ti Decode Throughput" src="assets/benchmarks-dark.svg" width="920">
   </picture>
 </p>
 
@@ -40,7 +40,7 @@ All runs on RTX 5070 Ti 16GB (896 GB/s GDDR7, 70 SMs, `sm_120a`), i7-14700F, 48 
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/progression-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset="assets/progression-light.svg">
-    <img alt="Engineering Progression 69.5 to 270.6 tok/s" src="assets/progression-dark.svg" width="860">
+    <img alt="Engineering Progression 69.5 to 270.6 tok/s" src="assets/progression-dark.svg" width="920">
   </picture>
 </p>
 

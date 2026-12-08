@@ -56,8 +56,8 @@ PROGRESSION = [
 
 def make_bench_svg(mode: str) -> str:
     t = THEMES[mode]
-    W, H = 860, 390
-    x0, bar_max = 335, 455
+    W, H = 920, 390
+    x0, bar_max = 405, 450
     vmax = 300.0
     lines = [
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}">',
@@ -88,8 +88,8 @@ def make_bench_svg(mode: str) -> str:
 
 def make_prog_svg(mode: str) -> str:
     t = THEMES[mode]
-    W, H = 860, 260
-    x0, x1, y0, y1 = 56, 825, 58, 210
+    W, H = 900, 260
+    x0, x1, y0, y1 = 92, 830, 58, 210
     vmax = 300.0
     lines = [
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}">',
@@ -99,7 +99,7 @@ def make_prog_svg(mode: str) -> str:
     for tick in [0, 100, 200, 300]:
         gy = y1 - (tick / vmax) * (y1 - y0)
         lines.append(f'<line x1="{x0}" y1="{gy:.1f}" x2="{x1}" y2="{gy:.1f}" stroke="{t["grid"]}" stroke-width="1"/>')
-        lines.append(f'<text x="{x0 - 8}" y="{gy + 4:.1f}" text-anchor="end" fill="{t["muted"]}" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11">{tick}</text>')
+        lines.append(f'<text x="{x0 - 18}" y="{gy + 4:.1f}" text-anchor="end" fill="{t["muted"]}" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11">{tick}</text>')
 
     pts = []
     step = (x1 - x0) / (len(PROGRESSION) - 1)
