@@ -1,0 +1,30 @@
+{
+  "idle_vram_mib": 2144,
+  "rust_1k": {
+    "decode": 158.9,
+    "wall": 148.12,
+    "dl": 2.93,
+    "total_vram_mib": 12524,
+    "proc_vram_mib": 10380,
+    "proc_vram_gib": 10.14,
+    "gpu_raw": "12524, 154.70, 58"
+  },
+  "code_edit_1k": {
+    "decode": 248.98,
+    "wall": 229.73,
+    "dl": 4.36,
+    "total_vram_mib": 12538,
+    "proc_vram_mib": 10394,
+    "proc_vram_gib": 10.15,
+    "gpu_raw": "12538, 149.64, 59"
+  },
+  "sustained_2k": {
+    "decode": 219.95,
+    "wall": 213.92,
+    "dl": 3.93,
+    "total_vram_mib": 12538,
+    "proc_vram_mib": 10394,
+    "proc_vram_gib": 10.15,
+    "gpu_raw": "12538, 164.39, 60"
+  }
+}
