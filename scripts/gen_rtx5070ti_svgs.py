@@ -36,8 +36,8 @@ THEMES = {
 
 BARS = [
     ("Basalt v0.7.1 NVFP4 (256K, ~14.3 GiB + 8G RAM)", 348.20, 253.90, "comp"),
-    ("Centurion Flagship + FH32 (256K, ~10.3 GiB)", 270.62, 219.55, "accent"),
-    ("Centurion GSQ-RCO-IQ2_S + FH32 (256K, ~13.6 GiB)", 259.76, 183.77, "accent2"),
+    ("Centurion Flagship + DF2 (256K, ~11.1 GiB)", 315.33, 230.59, "accent"),
+    ("Centurion GSQ-RCO + DF2 (256K, ~13.6 GiB)", 310.58, 208.14, "accent2"),
     ("Centurion Strict <10GB (-ncmoe 3, 256K, ~9.9 GiB)", 226.15, 148.18, "sub10g"),
     ("Strata 0.1.75.1 Q4_K_M + MTP (16K, ~13.6 GiB)", 140.30, 123.70, "comp"),
     ("llama.cpp Q4_K_M baseline (128K, ~13.9 GiB)", 69.48, 71.01, "base"),
@@ -52,6 +52,7 @@ PROGRESSION = [
     ("+MMID=0 -bs", 246.85),
     ("+FlashHead", 259.76),
     ("Sub10G+FH32", 270.62),
+    ("DF2 hc_mix", 315.33),
 ]
 
 def make_bench_svg(mode: str) -> str:
@@ -90,11 +91,11 @@ def make_prog_svg(mode: str) -> str:
     t = THEMES[mode]
     W, H = 900, 260
     x0, x1, y0, y1 = 92, 830, 58, 210
-    vmax = 300.0
+    vmax = 340.0
     lines = [
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}">',
         f'<rect width="{W}" height="{H}" rx="12" fill="{t["bg"]}" stroke="{t["border"]}" stroke-width="1"/>',
-        f'<text x="24" y="32" fill="{t["text"]}" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="15" font-weight="700">Engineering Progression: 69.5 &#8594; 270.6 tok/s (CODE_EDIT_1K, 3.89x Speedup)</text>',
+        f'<text x="24" y="32" fill="{t["text"]}" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="15" font-weight="700">Engineering Progression: 69.5 &#8594; 315.3 tok/s (CODE_EDIT_1K, 4.54x Speedup)</text>',
     ]
     for tick in [0, 100, 200, 300]:
         gy = y1 - (tick / vmax) * (y1 - y0)

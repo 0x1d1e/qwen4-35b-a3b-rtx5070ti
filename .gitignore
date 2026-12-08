@@ -1,4 +1,4 @@
-models/
+/models/
 logs/
 build/
 engines/llama.cpp/build*/

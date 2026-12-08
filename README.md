@@ -4,8 +4,8 @@
 
 **Single-machine Qwen4-35B-A3B inference stack tuned exclusively for RTX 5070 Ti 16GB (Blackwell SM 12.0).**
 
-[![Peak Decode](https://img.shields.io/badge/CODE__EDIT__1K-270.6_tok%2Fs-58a6ff?style=flat-square)](docs/benchmarks.md)
-[![Sustained 2K](https://img.shields.io/badge/Sustained_2K-225.4_tok%2Fs-3fb950?style=flat-square)](docs/benchmarks.md)
+[![Peak Decode](https://img.shields.io/badge/CODE__EDIT__1K-315.3_tok%2Fs-58a6ff?style=flat-square)](docs/benchmarks.md)
+[![Sustained 2K](https://img.shields.io/badge/Sustained_2K-317.0_tok%2Fs-3fb950?style=flat-square)](docs/benchmarks.md)
 [![Context](https://img.shields.io/badge/Context-256K_(64K_NIAH_PASS)-d2a8ff?style=flat-square)](docs/benchmarks.md)
 [![Target](https://img.shields.io/badge/Target-RTX_5070_Ti_sm__120a-76b900?style=flat-square)](#hardware--provenance)
 
@@ -28,14 +28,14 @@ All runs on RTX 5070 Ti 16GB (896 GB/s GDDR7, 70 SMs, `sm_120a`), i7-14700F, 48 
 | Configuration | Context | `RUST_1K` (Wall) | `CODE_EDIT_1K` (Wall) | Process VRAM | Power | Verification |
 |---|---:|---:|---:|---:|---:|---|
 | **Basalt `v0.7.1`** (`NVFP4.basalt`, `spec=8`, `q4_0` KV, `+8.0 GiB` RAM) | **256K** | **253.9** (243.5) | **348.2** (323.0) | ~14.3 GiB | 186 W | **Sustained 2K: `358.0`** (`346.4` wall); only `205 MiB` VRAM free |
-| **Centurion `flagship`** (`Sub10G-MTP`, FH32, MTP `n=4`, `Q8_0` MMQ, `MTP_CTX=8K`) | **256K** | **219.6** (199.5) | **270.6** (246.9) | ~10.3 GiB | 175 W | **Sustained 2K: `225.4`** (`210.1` wall); **8K/32K/64K NIAH PASS** |
-| **Centurion `GSQ-RCO-IQ2_S` + FlashHead(32) + MTP(`n=5`) + `-bs`** | **256K** | 183.8 (169.9) | **259.8** (245.2) | ~13.6 GiB | 194 W | Official BF16-calibrated GSQ-RCO (`9/10`, PPL `2.153`) |
+| **Centurion `flagship`** (`Sub10G-MTP`, **DFlash2 `hc_mix`**, `all-MMQ`) | **256K** | **230.6** (210.0) | **315.3** (285.2) | **~11.1 GiB** | **172 W** | **Sustained 2K: `317.0`** (`304.6` wall, `dl=4.80`); **8K/32K/64K NIAH PASS** |
+| **Centurion `quality`** (`GSQ-RCO-IQ2_S`, **DFlash2 `hc_mix`**, `all-MMQ`) | **256K** | 208.1 (191.7) | **310.6** (290.2) | ~13.6 GiB | 176 W | **Sustained 2K: `310.0`** (`301.0` wall, **`dl=5.04`**); BF16-calibrated GSQ-RCO |
 | **Centurion `L4-Fast-NVFP4` + DFlash2(`Q4_0`)** | **256K** | 153.1 (142.6) | 201.9 (188.1) | ~10.5 GiB | 163 W | `9/10`, PPL `1.476`; 8K/32K PASS, 64K FAIL (double-quant) |
 | **Centurion `sub10g`** (`Sub10G-MTP`, `-ncmoe 3`, `MTP_CTX=8K`, FH32) | **256K** | 148.2 (137.7) | **226.2** (207.6) | **~9.9 GiB** | 155 W | Strictly `<10 GB` process VRAM, **64K NIAH PASS** (`EMERALD-9042`) |
 | **Strata `0.1.75.1`** (`Q4_K_M`, `--spec 2` MTP, `int8` KV) | 16K | 123.7 (97.5) | 140.3 (105.9) | ~13.6 GiB | 175 W | Reference competitor |
 | **llama.cpp `Q4_K_M`** (`-ncmoe 40`, no draft) | 128K | 71.0 | 69.5 | ~13.9 GiB | 125 W | Baseline |
 
-> **Other engines tested on this host:** Kinetic `0.1.1` (`--features cuda`) fails on split Q4_K_M (`missing per_layer_token_embd.weight`) and timed out (>60s) on single-file `NVFP4-Q2K`. Basalt `v0.7.1` was benchmarked live via our `uv` CUDA 13 shim (`/tmp/cu13`, `wave18_basalt_v071_256k.json`). Basalt leads raw throughput (`348.2` vs `270.6` `CODE_EDIT_1K`, `358.0` vs `225.4` sustained 2K) via fused SM 12.0 NVFP4 MoE + `spec=8` (`dl=4.3`), while Centurion uses **`3.8–4.4 GiB` less VRAM** (`~10.3` / `~9.9 GiB` vs `~14.3 GiB` + `8.0 GiB` RAM) and zero host-RAM expert spilling.
+> **Other engines tested on this host:** Kinetic `0.1.1` (`--features cuda`) fails on split Q4_K_M (`missing per_layer_token_embd.weight`) and timed out (>60s) on single-file `NVFP4-Q2K`. Basalt `v0.7.1` was benchmarked live via our `uv` CUDA 13 shim (`/tmp/cu13`, `wave18_basalt_v071_256k.json`). Basalt leads peak raw throughput (`348.2` vs `315.3` `CODE_EDIT_1K`, `358.0` vs `317.0` sustained 2K) via fused SM 12.0 NVFP4 MoE + `spec=8` (`dl=4.3`), while Centurion uses **`3.8–4.4 GiB` less VRAM** (`~10.3` / `~9.9 GiB` vs `~14.3 GiB` + `8.0 GiB` RAM) and zero host-RAM expert spilling.
 
 <p align="center">
   <picture>
@@ -89,7 +89,8 @@ Or use the built-in launcher presets:
 
 ## What Actually Worked
 
-1. **Strictly-downward `GSQ-RCO-Sub10G-MTP`:** Starts from BF16-calibrated `GSQ-RCO-IQ2_S`, copies 32 already-compact MoE tensors + all dense/GDN/QSA/HC + `blk.40` Native MTP (`Q4_K`) untouched, and quantizes only oversized `IQ3_S`/`IQ2_S` experts downward with Unsloth imatrix + `token_embd -> Q4_K` (CPU) + `output.weight -> Q4_0`. Cuts GPU weights from **12.46 -> 9.34 GiB (-3.12 GiB)** while keeping 64K NIAH at 100% pass.
+1. **`qwen4exp.cpp` DFlash2 `hc_mix` fix (`+73 tok/s`, `+36%`):** Fixed upstream `llama.cpp` feeding `hc_stream_mean(res_hc)` instead of `attn_mix.cur` (the hyper-connection read's mixed rows that RadixArk DFlash2 was trained on). Jumped DFlash2 `dl` from `3.06 -> 4.80–5.04` (higher `dl` than Basalt's `4.30`!) and pushed sustained 2K from `225.4 -> 317.0 tok/s` (`304.6` wall).
+2. **Strictly-downward `GSQ-RCO-Sub10G-MTP`:** Starts from BF16-calibrated `GSQ-RCO-IQ2_S`, copies 32 already-compact MoE tensors + all dense/GDN/QSA/HC + `blk.40` Native MTP (`Q4_K`) untouched, and quantizes only oversized `IQ3_S`/`IQ2_S` experts downward with Unsloth imatrix + `token_embd -> Q4_K` (CPU) + `output.weight -> Q4_0`. Cuts GPU weights from **12.46 -> 9.34 GiB (-3.12 GiB)** while keeping 64K NIAH at 100% pass.
 2. **SM 12.0 `MMID_MAX=0` (`ggml-cuda/mmvq.cu`):** Routes `IQ1_M`/`IQ2_*` MoE `MUL_MAT_ID` to Blackwell `mmq-few` tensor cores (`+17%` to `+26%`).
 3. **Target backend sampling (`-bs`):** Drops 5–6 MB/step FP32 logit D2H copies and 248K-vocab CPU argmax (`+10 tok/s`).
 4. **FlashHead MTP sidecar (`4.95 MiB`, `PROBES=32`):** Probes 32/1024 LM-head clusters during the 4 sequential MTP draft steps (`32x` less LM-head bandwidth, zero target verification loss, `+13` to `+20 tok/s`).

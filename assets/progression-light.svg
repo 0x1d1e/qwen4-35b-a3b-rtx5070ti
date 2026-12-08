@@ -1,38 +1,41 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 260" width="900" height="260">
 <rect width="900" height="260" rx="12" fill="#ffffff" stroke="#d0d7de" stroke-width="1"/>
-<text x="24" y="32" fill="#1f2328" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="15" font-weight="700">Engineering Progression: 69.5 &#8594; 270.6 tok/s (CODE_EDIT_1K, 3.89x Speedup)</text>
+<text x="24" y="32" fill="#1f2328" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="15" font-weight="700">Engineering Progression: 69.5 &#8594; 315.3 tok/s (CODE_EDIT_1K, 4.54x Speedup)</text>
 <line x1="92" y1="210.0" x2="830" y2="210.0" stroke="#eaeef2" stroke-width="1"/>
 <text x="74" y="214.0" text-anchor="end" fill="#57606a" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11">0</text>
-<line x1="92" y1="159.3" x2="830" y2="159.3" stroke="#eaeef2" stroke-width="1"/>
-<text x="74" y="163.3" text-anchor="end" fill="#57606a" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11">100</text>
-<line x1="92" y1="108.7" x2="830" y2="108.7" stroke="#eaeef2" stroke-width="1"/>
-<text x="74" y="112.7" text-anchor="end" fill="#57606a" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11">200</text>
-<line x1="92" y1="58.0" x2="830" y2="58.0" stroke="#eaeef2" stroke-width="1"/>
-<text x="74" y="62.0" text-anchor="end" fill="#57606a" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11">300</text>
-<polygon points="92.0,210.0 92.0,174.8 197.4,139.9 302.9,109.3 408.3,107.7 513.7,93.4 619.1,84.9 724.6,78.4 830.0,72.9 830.0,210.0" fill="#0969da" fill-opacity="0.12"/>
-<polyline points="92.0,174.8 197.4,139.9 302.9,109.3 408.3,107.7 513.7,93.4 619.1,84.9 724.6,78.4 830.0,72.9" fill="none" stroke="#0969da" stroke-width="2.5" stroke-linejoin="round"/>
-<circle cx="92.0" cy="174.8" r="4.5" fill="#0969da" stroke="#ffffff" stroke-width="1.5"/>
-<text x="92.0" y="164.8" text-anchor="middle" fill="#1f2328" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11" font-weight="700">69.5</text>
+<line x1="92" y1="165.3" x2="830" y2="165.3" stroke="#eaeef2" stroke-width="1"/>
+<text x="74" y="169.3" text-anchor="end" fill="#57606a" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11">100</text>
+<line x1="92" y1="120.6" x2="830" y2="120.6" stroke="#eaeef2" stroke-width="1"/>
+<text x="74" y="124.6" text-anchor="end" fill="#57606a" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11">200</text>
+<line x1="92" y1="75.9" x2="830" y2="75.9" stroke="#eaeef2" stroke-width="1"/>
+<text x="74" y="79.9" text-anchor="end" fill="#57606a" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11">300</text>
+<polygon points="92.0,210.0 92.0,178.9 184.2,148.1 276.5,121.1 368.8,119.7 461.0,107.1 553.2,99.6 645.5,93.9 737.8,89.0 830.0,69.0 830.0,210.0" fill="#0969da" fill-opacity="0.12"/>
+<polyline points="92.0,178.9 184.2,148.1 276.5,121.1 368.8,119.7 461.0,107.1 553.2,99.6 645.5,93.9 737.8,89.0 830.0,69.0" fill="none" stroke="#0969da" stroke-width="2.5" stroke-linejoin="round"/>
+<circle cx="92.0" cy="178.9" r="4.5" fill="#0969da" stroke="#ffffff" stroke-width="1.5"/>
+<text x="92.0" y="168.9" text-anchor="middle" fill="#1f2328" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11" font-weight="700">69.5</text>
 <text x="92.0" y="230" text-anchor="middle" fill="#57606a" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="11">Base Q4_K_M</text>
-<circle cx="197.4" cy="139.9" r="4.5" fill="#0969da" stroke="#ffffff" stroke-width="1.5"/>
-<text x="197.4" y="129.9" text-anchor="middle" fill="#1f2328" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11" font-weight="700">138.4</text>
-<text x="197.4" y="230" text-anchor="middle" fill="#57606a" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="11">NVFP4+Q2K</text>
-<circle cx="302.9" cy="109.3" r="4.5" fill="#0969da" stroke="#ffffff" stroke-width="1.5"/>
-<text x="302.9" y="99.3" text-anchor="middle" fill="#1f2328" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11" font-weight="700">198.8</text>
-<text x="302.9" y="230" text-anchor="middle" fill="#57606a" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="11">+DF2 SM120</text>
-<circle cx="408.3" cy="107.7" r="4.5" fill="#0969da" stroke="#ffffff" stroke-width="1.5"/>
-<text x="408.3" y="97.7" text-anchor="middle" fill="#1f2328" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11" font-weight="700">201.9</text>
-<text x="408.3" y="230" text-anchor="middle" fill="#57606a" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="11">L4-Fast</text>
-<circle cx="513.7" cy="93.4" r="4.5" fill="#0969da" stroke="#ffffff" stroke-width="1.5"/>
-<text x="513.7" y="83.4" text-anchor="middle" fill="#1f2328" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11" font-weight="700">230.1</text>
-<text x="513.7" y="230" text-anchor="middle" fill="#57606a" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="11">GSQ+MTP</text>
-<circle cx="619.1" cy="84.9" r="4.5" fill="#0969da" stroke="#ffffff" stroke-width="1.5"/>
-<text x="619.1" y="74.9" text-anchor="middle" fill="#1f2328" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11" font-weight="700">246.8</text>
-<text x="619.1" y="230" text-anchor="middle" fill="#57606a" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="11">+MMID=0 -bs</text>
-<circle cx="724.6" cy="78.4" r="4.5" fill="#0969da" stroke="#ffffff" stroke-width="1.5"/>
-<text x="724.6" y="68.4" text-anchor="middle" fill="#1f2328" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11" font-weight="700">259.8</text>
-<text x="724.6" y="230" text-anchor="middle" fill="#57606a" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="11">+FlashHead</text>
-<circle cx="830.0" cy="72.9" r="4.5" fill="#0969da" stroke="#ffffff" stroke-width="1.5"/>
-<text x="830.0" y="62.9" text-anchor="middle" fill="#1f2328" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11" font-weight="700">270.6</text>
-<text x="830.0" y="230" text-anchor="middle" fill="#57606a" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="11">Sub10G+FH32</text>
+<circle cx="184.2" cy="148.1" r="4.5" fill="#0969da" stroke="#ffffff" stroke-width="1.5"/>
+<text x="184.2" y="138.1" text-anchor="middle" fill="#1f2328" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11" font-weight="700">138.4</text>
+<text x="184.2" y="230" text-anchor="middle" fill="#57606a" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="11">NVFP4+Q2K</text>
+<circle cx="276.5" cy="121.1" r="4.5" fill="#0969da" stroke="#ffffff" stroke-width="1.5"/>
+<text x="276.5" y="111.1" text-anchor="middle" fill="#1f2328" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11" font-weight="700">198.8</text>
+<text x="276.5" y="230" text-anchor="middle" fill="#57606a" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="11">+DF2 SM120</text>
+<circle cx="368.8" cy="119.7" r="4.5" fill="#0969da" stroke="#ffffff" stroke-width="1.5"/>
+<text x="368.8" y="109.7" text-anchor="middle" fill="#1f2328" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11" font-weight="700">201.9</text>
+<text x="368.8" y="230" text-anchor="middle" fill="#57606a" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="11">L4-Fast</text>
+<circle cx="461.0" cy="107.1" r="4.5" fill="#0969da" stroke="#ffffff" stroke-width="1.5"/>
+<text x="461.0" y="97.1" text-anchor="middle" fill="#1f2328" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11" font-weight="700">230.1</text>
+<text x="461.0" y="230" text-anchor="middle" fill="#57606a" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="11">GSQ+MTP</text>
+<circle cx="553.2" cy="99.6" r="4.5" fill="#0969da" stroke="#ffffff" stroke-width="1.5"/>
+<text x="553.2" y="89.6" text-anchor="middle" fill="#1f2328" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11" font-weight="700">246.8</text>
+<text x="553.2" y="230" text-anchor="middle" fill="#57606a" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="11">+MMID=0 -bs</text>
+<circle cx="645.5" cy="93.9" r="4.5" fill="#0969da" stroke="#ffffff" stroke-width="1.5"/>
+<text x="645.5" y="83.9" text-anchor="middle" fill="#1f2328" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11" font-weight="700">259.8</text>
+<text x="645.5" y="230" text-anchor="middle" fill="#57606a" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="11">+FlashHead</text>
+<circle cx="737.8" cy="89.0" r="4.5" fill="#0969da" stroke="#ffffff" stroke-width="1.5"/>
+<text x="737.8" y="79.0" text-anchor="middle" fill="#1f2328" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11" font-weight="700">270.6</text>
+<text x="737.8" y="230" text-anchor="middle" fill="#57606a" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="11">Sub10G+FH32</text>
+<circle cx="830.0" cy="69.0" r="4.5" fill="#0969da" stroke="#ffffff" stroke-width="1.5"/>
+<text x="830.0" y="59.0" text-anchor="middle" fill="#1f2328" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11" font-weight="700">315.3</text>
+<text x="830.0" y="230" text-anchor="middle" fill="#57606a" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="11">DF2 hc_mix</text>
 </svg>

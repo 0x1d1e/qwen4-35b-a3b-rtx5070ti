@@ -23,6 +23,9 @@ Every figure below is backed by raw JSON under `benchmarks/wave*.json`. Runs use
 | 15 | **`GSQ-RCO-Sub10G-MTP`** Strict `<10 GB` (`-ncmoe 8`, FH32) | 256K | 132.91 (123.23) | 168.11 (155.89) | 11,471 MiB | 137.6 W | `wave15_strict_sub10g.json` |
 | 16B | **`GSQ-RCO-Sub10G-MTP`** (`LLAMA_MTP_N_CTX=8192`, `Q8_0` MMQ, `-ncmoe 0`) | 256K | **219.55 (199.51)** | 267.34 (246.34) | **11,784 MiB** | 175.1 W | `wave16b_allmmq_sub10g.json` |
 | 17 | **`GSQ-RCO-Sub10G-MTP`** Strict `<10 GB` (`-ncmoe 3`, `MTP_CTX=8K`, `Q8_0` MMQ) | 256K | 148.18 (137.72) | **226.15 (207.58)** | **11,435 MiB** | 159.6 W | `wave17_strict_nc2_sub10g.json` |
+| 19B | **`GSQ-RCO-Sub10G-MTP`** + **DFlash2 `hc_mix` fix** (`Q8_0`, FH32 / no-FH) | 256K | 217.34 (197.24) | **315.33 (285.16)** | 12,665 MiB | 172.5 W | `wave19b_df2_hcmix.json` (2K: **316.97 / 304.62 wall**) |
+| 20 | **`GSQ-RCO-Sub10G-MTP`** + **DFlash2 `hc_mix` + `all-MMQ`** (`-ncmoe 0`) | 256K | **230.59 (210.00)** | 302.50 (275.45) | 12,657 MiB | 171.9 W | `wave20_df2_350tps_push.json` |
+| 20 | **`GSQ-RCO-IQ2_S`** + **DFlash2 `hc_mix` + `all-MMQ`** (`-ncmoe 0`) | 256K | 208.14 (191.74) | **310.58 (290.16)** | 14,885 MiB | 176.3 W | `wave20_df2_350tps_push.json` (`dl=5.04`, 2K: **309.98 / 300.98 wall**) |
 
 ## Long-Context NIAH & Sustained Generation (`GSQ-RCO-Sub10G-MTP`)
 
