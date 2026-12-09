@@ -14,7 +14,7 @@ export FROZEN_CTX=131072
 export FROZEN_MAX_GEN=16384
 # Strict operational caps: <=12 CPU cores, <=70% peak VRAM (11,412 MiB of 16,303 MiB)
 export BW_CPU_THREADS="${BW_CPU_THREADS:-12}"
-export BW_VRAM_CAP_MB="${BW_VRAM_CAP_MB:-9200}"
+export BW_VRAM_CAP_MB="${BW_VRAM_CAP_MB:-10850}"
 export BW_RAM_CAP_MB="${BW_RAM_CAP_MB:-15360}"
 export BW_GPU_COLD_PCT="${BW_GPU_COLD_PCT:-0}"
 export PATH="/usr/lib/wsl/lib:/usr/local/cuda/bin:${PATH}"
