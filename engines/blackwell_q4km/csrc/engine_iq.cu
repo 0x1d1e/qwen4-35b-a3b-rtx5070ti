@@ -2462,13 +2462,23 @@ struct Qwen4IQEngine {
             k_hc_mix_finalize_q8<<<B, 256, 0, stream>>>(d_normed, d_hc_up, d_mixed, d_q8_2048);
             bool do_cpu_cold = (use_cpu_cold_moe && !in_graph_capture && exact_path && B <= 16
                                 && vram_experts < total_experts && lw.gu_type == GGML_TYPE_Q4_K && lw.dn_type == GGML_TYPE_Q4_K);
+            if (do_prof) { CUDA_CHECK(cudaStreamSynchronize(stream)); double t = now_sec(); prof_attn_ms += (t - pt0) * 1e3; pt0 = t; }
+
+            // Wave 78: Launch MoE Router BEFORE Shared Expert so D2H of x_q8 + topk_ids overlaps Shared Expert!
+            matmul_iq(lw.moe_router, d_mixed, d_q8_2048, d_router_logits, B, true, false, exact_path);
+            k_router_topk8_1bar_iq<<<B, 256, 0, stream>>>(d_router_logits, d_topk_ids, d_topk_w);
+            if (d_exp_hist != nullptr && !is_verify) {
+                launch_acc_exp_hist(l, B);
+            }
             if (do_cpu_cold) {
                 CUDA_CHECK(cudaEventRecord(ev_stage_done, stream));
                 CUDA_CHECK(cudaStreamWaitEvent(exp_copy_stream, ev_stage_done, 0));
                 CUDA_CHECK(cudaMemcpyAsync(h_cold_x_q8, d_q8_2048, (size_t)B * 64 * sizeof(block_q8_1), cudaMemcpyDeviceToHost, exp_copy_stream));
+                CUDA_CHECK(cudaMemcpyAsync(h_cold_topk_ids, d_topk_ids, (size_t)B * 8 * sizeof(int), cudaMemcpyDeviceToHost, exp_copy_stream));
+                CUDA_CHECK(cudaMemcpyAsync(h_cold_topk_w,   d_topk_w,   (size_t)B * 8 * sizeof(float), cudaMemcpyDeviceToHost, exp_copy_stream));
             }
+            if (do_prof) { CUDA_CHECK(cudaStreamSynchronize(stream)); double t = now_sec(); prof_router_ms += (t - pt0) * 1e3; pt0 = t; }
 
-            if (do_prof) { CUDA_CHECK(cudaStreamSynchronize(stream)); double t = now_sec(); prof_attn_ms += (t - pt0) * 1e3; pt0 = t; }
             // Shared Expert (Q8_0) + Shared Gate (F32, 8-warp vectorized dot!)
             k_sh_gate_dot_f32<<<B, 256, 0, stream>>>(lw.moe_sh_gate, d_mixed, d_sh_gate_f32);
             if (exact_path && lw.moe_sh_g.is_s8tc && lw.moe_sh_u.is_s8tc
@@ -2491,22 +2501,8 @@ struct Qwen4IQEngine {
             k_swiglu_512_to_q8<<<dim3(B, 16), 32, 0, stream>>>(d_sh_g, d_sh_u, d_sh_act, need_dense_q8 ? d_q8_512 : nullptr);
             matmul_iq(lw.moe_sh_d, d_sh_act, need_dense_q8 ? d_q8_512 : nullptr, d_sh_out, B, false, false, exact_path);
 
-            // MoE Router (F32) -> 1-Barrier Register Top-8 Softmax!
-            matmul_iq(lw.moe_router, d_mixed, d_q8_2048, d_router_logits, B, true, false, exact_path);
-            k_router_topk8_1bar_iq<<<B, 256, 0, stream>>>(d_router_logits, d_topk_ids, d_topk_w);
-            if (d_exp_hist != nullptr && !is_verify) {
-                launch_acc_exp_hist(l, B);
-            }
-
-            if (do_prof) { CUDA_CHECK(cudaStreamSynchronize(stream)); double t = now_sec(); prof_router_ms += (t - pt0) * 1e3; pt0 = t; }
             // MoE Routed Experts (Wave 59: Hybrid GPU-GDDR7 Hot + 16-Thread AVX2-DDR5 CPU Cold!)
             const uint8_t** dec_ptrs = do_cpu_cold ? lw.d_exp_ptrs_gpu_only : lw.d_exp_ptrs;
-            if (do_cpu_cold) {
-                CUDA_CHECK(cudaEventRecord(ev_stage_done, stream));
-                CUDA_CHECK(cudaStreamWaitEvent(exp_copy_stream, ev_stage_done, 0));
-                CUDA_CHECK(cudaMemcpyAsync(h_cold_topk_ids, d_topk_ids, (size_t)B * 8 * sizeof(int), cudaMemcpyDeviceToHost, exp_copy_stream));
-                CUDA_CHECK(cudaMemcpyAsync(h_cold_topk_w,   d_topk_w,   (size_t)B * 8 * sizeof(float), cudaMemcpyDeviceToHost, exp_copy_stream));
-            }
             if (B == 1) {
                 #define CALL_MOE_GU_T1(GT) k_moe_gu_silu_q8_t1<GT><<<dim3(8, 16), 256, 0, stream>>>(dec_ptrs, d_topk_ids, d_q8_2048, d_moe_inter_q8, lw.gu_row_bytes, lw.up_off)
                 DISPATCH_GGML_TYPE(lw.gu_type, CALL_MOE_GU_T1);
