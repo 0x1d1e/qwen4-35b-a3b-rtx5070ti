@@ -345,7 +345,7 @@ struct Qwen4IQEngine {
     uint64_t embed_file_off  = 0;
     size_t   embed_row_bytes = 0;
     uint32_t embed_gtype     = 0;
-    static constexpr size_t EMB_CACHE_BITS  = 12; // 4,096 slots * 4,104 B = 16.0 MiB (saved 48 MiB!)
+    static constexpr size_t EMB_CACHE_BITS  = 15; // Wave 85: 32,768 slots * 4,104 B = 128.0 MiB
     static constexpr size_t EMB_CACHE_SLOTS = (1ULL << EMB_CACHE_BITS);
     struct EmbCacheEntry { int64_t tok; __nv_bfloat16 vals[HIDDEN_SIZE]; };
     std::vector<EmbCacheEntry> emb_cache;
@@ -419,7 +419,7 @@ struct Qwen4IQEngine {
     uint8_t* nvme_dio_tmp   = nullptr;
     size_t   nvme_dio_cap   = 0;
     uint64_t nvme_exp_misses = 0;
-    static constexpr size_t PLE_CACHE_BITS  = 18; // 262,144 slots * 80 B = 20.0 MiB (extra 140 MiB RAM headroom!)
+    static constexpr size_t PLE_CACHE_BITS  = 21; // Wave 85: 2,097,152 slots * 80 B = 160.0 MiB
     static constexpr size_t PLE_CACHE_SLOTS = (1ULL << PLE_CACHE_BITS);
     struct PleCacheEntry { int64_t row; block_iq4_nl blks[4]; };
     std::vector<PleCacheEntry> ple_cache;
@@ -801,7 +801,8 @@ struct Qwen4IQEngine {
         if (const char* e = std::getenv("BW_CPU_THREADS")) { int v = atoi(e); if (v >= 1 && v <= 12) cpu_cold_threads = v; else if (v > 12) cpu_cold_threads = 12; }
         if (const char* e = std::getenv("BW_ADAPTIVE_SPEC")) use_adaptive_spec = (atoi(e) != 0);
         if (const char* e = std::getenv("BW_GPU_COLD_PCT")) { int v = atoi(e); if (v >= 0 && v <= 100) gpu_cold_pct = v; }
-        nvme_cold_pct = (ram_cap_mb <= 15360) ? 13 : 0;
+        int env_vram_cap = 0; if (const char* ev = std::getenv("BW_VRAM_CAP_MB")) env_vram_cap = atoi(ev);
+        nvme_cold_pct = (ram_cap_mb <= 15360 && env_vram_cap < 10400) ? 13 : 0;
         if (const char* e = std::getenv("BW_NVME_COLD_PCT")) { int v = atoi(e); if (v >= 0 && v <= 60) nvme_cold_pct = v; }
         if (gpu_cold_pct < 0) gpu_cold_pct = 0;
         CUDA_CHECK(cudaHostAlloc(&h_cold_topk_ids, 16 * 8 * sizeof(int), cudaHostAllocDefault));
@@ -1779,6 +1780,31 @@ struct Qwen4IQEngine {
     void cpu_embed_widen_to_device(int B) {
         CUDA_CHECK(cudaMemcpyAsync(h_ple_tok_tmp, d_tok_ids, (size_t)B * sizeof(int64_t), cudaMemcpyDeviceToHost, stream));
         CUDA_CHECK(cudaStreamSynchronize(stream));
+        // Wave 85: Parallel NVMe QD=B embed fetch for non-colliding misses
+        int miss_idx[16];
+        size_t miss_ci[16];
+        int n_miss = 0;
+        if (B > 1 && B <= 16) {
+            for (int b = 0; b < B; ++b) {
+                int64_t tok = h_ple_tok_tmp[b];
+                if (tok < 0 || tok >= VOCAB_SIZE) tok = 0;
+                size_t ci = (size_t)(((uint64_t)tok * 11400714819323198485ULL) >> (64 - EMB_CACHE_BITS)) & (EMB_CACHE_SLOTS - 1);
+                if (emb_cache[ci].tok != tok) {
+                    bool dup = false;
+                    for (int j = 0; j < n_miss; ++j) if (miss_ci[j] == ci) { dup = true; break; }
+                    if (!dup) { miss_idx[n_miss] = b; miss_ci[n_miss] = ci; n_miss++; }
+                }
+            }
+            if (n_miss > 1) {
+                using SelfT = std::remove_pointer_t<decltype(this)>;
+                struct EmbCtx { SelfT* self; int* miss_idx; } ectx{this, miss_idx};
+                auto ework = [](int i, void* p) {
+                    auto* c = reinterpret_cast<EmbCtx*>(p);
+                    c->self->cpu_get_embed_row(c->self->h_ple_tok_tmp[c->miss_idx[i]]);
+                };
+                cpu_parallel_for(n_miss, std::min(cpu_cold_threads, n_miss), ework, &ectx);
+            }
+        }
         for (int b = 0; b < B; ++b) {
             const __nv_bfloat16* row = cpu_get_embed_row(h_ple_tok_tmp[b]);
             __nv_bfloat16* dst = h_embed_hyper_tmp + (size_t)b * HC_DIM;
