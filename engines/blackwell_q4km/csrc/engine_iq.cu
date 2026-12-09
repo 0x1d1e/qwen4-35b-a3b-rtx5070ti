@@ -3316,8 +3316,8 @@ struct Qwen4IQEngine {
         // Wave 72: Drop B=3 (sub-optimal due to fixed cold-MoE base latency), start at B=8!
         // E[A_T(p)] = (1 - p^T) / (1 - p), L(T) = lat_base + lat_slope * (T - 1)
         float p_ema = 0.76f;
-        float lat_base = 24.0f;
-        float lat_slope = 5.5f;
+        float lat_base = 88.0f;
+        float lat_slope = 1.2f;
         int cur_df_T = cold_adaptive ? 8 : df_verify_T;
         int64_t* draft_blk  = h_io->draft_blk;
         int64_t* verify_ids = h_io->verify_ids;
@@ -3506,10 +3506,10 @@ struct Qwen4IQEngine {
                 float err_ms = step_ms - pred_ms;
                 lat_base  += 0.14f * err_ms;
                 lat_slope += 0.035f * err_ms * (x - 4.0f) / 4.0f;
-                if (lat_base < 10.0f) lat_base = 10.0f;
-                if (lat_base > 65.0f) lat_base = 65.0f;
-                if (lat_slope < 0.8f) lat_slope = 0.8f;
-                if (lat_slope > 10.0f) lat_slope = 10.0f;
+                if (lat_base < 20.0f) lat_base = 20.0f;
+                if (lat_base > 140.0f) lat_base = 140.0f;
+                if (lat_slope < 0.5f) lat_slope = 0.5f;
+                if (lat_slope > 8.0f) lat_slope = 8.0f;
                 if (n_acc == used_vt) {
                     cur_df_T = 8;
                 } else {

@@ -1,0 +1,51 @@
+{
+  "schema": "qwen4.protocol_v2.v2",
+  "backend": "blackwell_q4km",
+  "timestamp_utc": "2026-12-09T11:36:30.259287+00:00",
+  "mode": "dflash2",
+  "vram_cap_mb": 10200,
+  "cpu_threads": 12,
+  "ram_cap_mb": 15360,
+  "gpu_cold_pct": 0,
+  "frozen_ctx": 131072,
+  "frozen_max_gen": 16384,
+  "greedy_parity": null,
+  "workloads": {
+    "SUSTAINED_16K": {
+      "trials": 1,
+      "prompt_tokens": 85,
+      "requested_max_new": 16384,
+      "gen_tokens_median": 16384,
+      "gen_tokens_trials": [
+        16384
+      ],
+      "dec_tps_median": 59.1,
+      "dec_tps_iqr": 0.0,
+      "dec_tps_q25": 59.1,
+      "dec_tps_q75": 59.1,
+      "dec_tps_trials": [
+        59.1
+      ],
+      "pf_tps_median": 33.6,
+      "avg_accept_median": 3.0,
+      "rss_mib": 12782.6,
+      "cap_ram_15g_pass": true,
+      "storage_read_delta_bytes": 12184444928,
+      "fidelity_gate": null,
+      "vram_peak_mib": 10670,
+      "vram_peak_pct": 65.4,
+      "vram_post_mib": 10667,
+      "gpu_util_peak_pct": 46.0,
+      "gpu_util_mean_pct": 30.3,
+      "mem_util_peak_pct": 25.0,
+      "mem_util_mean_pct": 16.0,
+      "power_peak_w": 102.2,
+      "power_mean_w": 89.6,
+      "temp_peak_c": 62,
+      "samples": 2242,
+      "cap_vram_70_pass": true,
+      "ram_peak_mib": 12787.3,
+      "cap_ram_peak_15g_pass": true
+    }
+  }
+}
