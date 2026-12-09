@@ -2061,7 +2061,7 @@ struct Qwen4IQEngine {
         for (int l = 0; l < NUM_LAYERS; ++l) {
             for (int e = 0; e < NUM_EXPERTS; ++e) {
                 if (!layers[l].in_vram[e]) {
-                    uint32_t sc = h_exp_short[(size_t)l * NUM_EXPERTS + e] + h_exp_hist[(size_t)l * NUM_EXPERTS + e];
+                    uint32_t sc = h_exp_short[(size_t)l * NUM_EXPERTS + e] * 2u + (h_exp_hist[(size_t)l * NUM_EXPERTS + e] >> 3);
                     if (sc > 0) ranked.push_back({sc, l * NUM_EXPERTS + e});
                 }
             }
@@ -2138,8 +2138,8 @@ struct Qwen4IQEngine {
         }
         const int cap_slots = (int)stage_cache_slots.size();
         std::sort(stage_promo_q.begin(), stage_promo_q.end(), [&](const auto& a, const auto& b) {
-            uint32_t sa = h_exp_short[(size_t)a.first * NUM_EXPERTS + a.second] + h_exp_hist[(size_t)a.first * NUM_EXPERTS + a.second];
-            uint32_t sb = h_exp_short[(size_t)b.first * NUM_EXPERTS + b.second] + h_exp_hist[(size_t)b.first * NUM_EXPERTS + b.second];
+            uint32_t sa = h_exp_short[(size_t)a.first * NUM_EXPERTS + a.second] * 2u + (h_exp_hist[(size_t)a.first * NUM_EXPERTS + a.second] >> 3);
+            uint32_t sb = h_exp_short[(size_t)b.first * NUM_EXPERTS + b.second] * 2u + (h_exp_hist[(size_t)b.first * NUM_EXPERTS + b.second] >> 3);
             return sa > sb;
         });
         std::array<bool, NUM_LAYERS> dirty{};
@@ -2149,7 +2149,7 @@ struct Qwen4IQEngine {
             int l = le.first, e = le.second;
             auto& lw = layers[l];
             if (lw.in_vram[e] || lw.is_nvme[e] || stage_slot_of[l * NUM_EXPERTS + e] >= 0) continue;
-            uint32_t cand_sc = h_exp_short[(size_t)l * NUM_EXPERTS + e] + h_exp_hist[(size_t)l * NUM_EXPERTS + e];
+            uint32_t cand_sc = h_exp_short[(size_t)l * NUM_EXPERTS + e] * 2u + (h_exp_hist[(size_t)l * NUM_EXPERTS + e] >> 3);
             int si = -1;
             uint32_t min_sc = UINT32_MAX;
             for (int k = 0; k < cap_slots; ++k) {
@@ -2157,7 +2157,7 @@ struct Qwen4IQEngine {
                 if (csl.off + lw.blob_bytes > exp_stage_cap) continue;
                 uint32_t sc = (csl.layer < 0 || layers[csl.layer].in_vram[csl.exp])
                     ? 0u
-                    : (h_exp_short[(size_t)csl.layer * NUM_EXPERTS + csl.exp] + h_exp_hist[(size_t)csl.layer * NUM_EXPERTS + csl.exp]);
+                    : (h_exp_short[(size_t)csl.layer * NUM_EXPERTS + csl.exp] * 2u + (h_exp_hist[(size_t)csl.layer * NUM_EXPERTS + csl.exp] >> 3));
                 if (sc < min_sc) {
                     min_sc = sc;
                     si = k;
@@ -2746,7 +2746,7 @@ struct Qwen4IQEngine {
             vram_list.reserve(NUM_EXPERTS);
             host_list.reserve(NUM_EXPERTS);
             for (int e = 0; e < NUM_EXPERTS; ++e) {
-                uint32_t sc = h_exp_short[(size_t)l * NUM_EXPERTS + e] + h_exp_hist[(size_t)l * NUM_EXPERTS + e];
+                uint32_t sc = h_exp_short[(size_t)l * NUM_EXPERTS + e] * 2u + (h_exp_hist[(size_t)l * NUM_EXPERTS + e] >> 3);
                 if (lw.in_vram[e]) vram_list.push_back({sc, e});
                 else if (!lw.is_nvme[e] && sc >= 12) host_list.push_back({sc, e});
             }
@@ -2766,7 +2766,7 @@ struct Qwen4IQEngine {
             std::sort(cands.begin(), cands.end(), [](const SwapCand& a, const SwapCand& b) {
                 return a.gain > b.gain;
             });
-            constexpr int MAX_GLOBAL_SWAPS = 24;
+            constexpr int MAX_GLOBAL_SWAPS = 32;
             int n_swaps = std::min((int)cands.size(), MAX_GLOBAL_SWAPS);
             size_t need_cap = (size_t)n_swaps * max_bsz;
             if (need_cap > swap_bounce_cap) {
@@ -2853,6 +2853,7 @@ struct Qwen4IQEngine {
             }
         }
         rebalance_epoch++;
+        for (auto& x : h_exp_short) x >>= 1;
         // Wave 77 (High #4): Dynamic Cross-Tier NVMe -> DDR5 promotion (0 SSD writes!)
         if (nvme_cold_pct > 0 && nvme_dio_tmp) {
             struct NvmeSwap { uint32_t gain; int l, ne, de; };
@@ -2861,7 +2862,7 @@ struct Qwen4IQEngine {
                 auto& lw = layers[l];
                 std::vector<std::pair<uint32_t, int>> nv_list, dd_list;
                 for (int e = 0; e < NUM_EXPERTS; ++e) {
-                    uint32_t sc = h_exp_short[(size_t)l * NUM_EXPERTS + e] + h_exp_hist[(size_t)l * NUM_EXPERTS + e];
+                    uint32_t sc = h_exp_short[(size_t)l * NUM_EXPERTS + e] * 2u + (h_exp_hist[(size_t)l * NUM_EXPERTS + e] >> 3);
                     if (lw.is_nvme[e] && sc >= 12) nv_list.push_back({sc, e});
                     else if (!lw.in_vram[e] && !lw.is_nvme[e] && stage_slot_of[l * NUM_EXPERTS + e] < 0) dd_list.push_back({sc, e});
                 }
@@ -3498,7 +3499,7 @@ struct Qwen4IQEngine {
                 rf_cassign[used_B] += step_cold_assign;
                 rf_tassign[used_B] += step_tot_assign;
             }
-            if ((steps == 8 || (steps & 31) == 0) && use_dynamic_residency && use_cpu_cold_moe && vram_experts < total_experts) {
+            if ((steps == 4 || steps == 12 || (steps & 15) == 0) && use_dynamic_residency && use_cpu_cold_moe && vram_experts < total_experts) {
                 rebalance_experts_online(4);
             } else if (use_dynamic_residency && use_cpu_cold_moe && vram_experts < total_experts && !stage_promo_q.empty()) {
                 promote_hot_cold_to_stage_async(16);

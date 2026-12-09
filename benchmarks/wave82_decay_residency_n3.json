@@ -1,0 +1,243 @@
+{
+  "schema": "qwen4.protocol_v2.v2",
+  "backend": "blackwell_q4km",
+  "timestamp_utc": "2026-12-09T11:58:44.677825+00:00",
+  "mode": "dflash2",
+  "vram_cap_mb": 10200,
+  "cpu_threads": 12,
+  "ram_cap_mb": 15360,
+  "gpu_cold_pct": 0,
+  "frozen_ctx": 131072,
+  "frozen_max_gen": 16384,
+  "greedy_parity": {
+    "mode_compared": "nospec vs dflash2",
+    "passed": true,
+    "checks": {
+      "RUST_1K": {
+        "passed": true,
+        "ref_tokens": 256,
+        "cand_tokens": 256,
+        "matched_tokens": 256,
+        "first_diff_idx": null
+      },
+      "TOOL_CALLING": {
+        "passed": true,
+        "ref_tokens": 421,
+        "cand_tokens": 421,
+        "matched_tokens": 421,
+        "first_diff_idx": null
+      }
+    }
+  },
+  "workloads": {
+    "RUST_1K": {
+      "trials": 3,
+      "prompt_tokens": 50,
+      "requested_max_new": 1024,
+      "gen_tokens_median": 1024,
+      "gen_tokens_trials": [
+        1024,
+        1024,
+        1024
+      ],
+      "dec_tps_median": 64.4,
+      "dec_tps_iqr": 4.65,
+      "dec_tps_q25": 62.45,
+      "dec_tps_q75": 67.1,
+      "dec_tps_trials": [
+        60.5,
+        69.8,
+        64.4
+      ],
+      "pf_tps_median": 29.0,
+      "avg_accept_median": 3.16,
+      "rss_mib": 12871.6,
+      "cap_ram_15g_pass": true,
+      "storage_read_delta_bytes": 11712049152,
+      "fidelity_gate": null,
+      "vram_peak_mib": 10676,
+      "vram_peak_pct": 65.5,
+      "vram_post_mib": 10676,
+      "gpu_util_peak_pct": 44.0,
+      "gpu_util_mean_pct": 29.4,
+      "mem_util_peak_pct": 24.0,
+      "mem_util_mean_pct": 14.8,
+      "power_peak_w": 90.8,
+      "power_mean_w": 80.7,
+      "temp_peak_c": 52,
+      "samples": 433,
+      "cap_vram_70_pass": true,
+      "ram_peak_mib": 12931.4,
+      "cap_ram_peak_15g_pass": true
+    },
+    "CODE_1K": {
+      "trials": 3,
+      "prompt_tokens": 49,
+      "requested_max_new": 1024,
+      "gen_tokens_median": 1024,
+      "gen_tokens_trials": [
+        1024,
+        1024,
+        1024
+      ],
+      "dec_tps_median": 70.4,
+      "dec_tps_iqr": 4.6,
+      "dec_tps_q25": 69.1,
+      "dec_tps_q75": 73.7,
+      "dec_tps_trials": [
+        70.4,
+        67.8,
+        77.0
+      ],
+      "pf_tps_median": 25.3,
+      "avg_accept_median": 3.47,
+      "rss_mib": 12875.1,
+      "cap_ram_15g_pass": true,
+      "storage_read_delta_bytes": 11901796352,
+      "fidelity_gate": null,
+      "vram_peak_mib": 10676,
+      "vram_peak_pct": 65.5,
+      "vram_post_mib": 10676,
+      "gpu_util_peak_pct": 44.0,
+      "gpu_util_mean_pct": 30.3,
+      "mem_util_peak_pct": 24.0,
+      "mem_util_mean_pct": 15.2,
+      "power_peak_w": 93.4,
+      "power_mean_w": 83.2,
+      "temp_peak_c": 54,
+      "samples": 392,
+      "cap_vram_70_pass": true,
+      "ram_peak_mib": 12935.1,
+      "cap_ram_peak_15g_pass": true
+    },
+    "CODE_EDIT_1K": {
+      "trials": 3,
+      "prompt_tokens": 117,
+      "requested_max_new": 1024,
+      "gen_tokens_median": 1024,
+      "gen_tokens_trials": [
+        1024,
+        1024,
+        1024
+      ],
+      "dec_tps_median": 73.8,
+      "dec_tps_iqr": 8.95,
+      "dec_tps_q25": 68.1,
+      "dec_tps_q75": 77.05,
+      "dec_tps_trials": [
+        80.3,
+        62.4,
+        73.8
+      ],
+      "pf_tps_median": 63.2,
+      "avg_accept_median": 3.51,
+      "rss_mib": 12880.6,
+      "cap_ram_15g_pass": true,
+      "storage_read_delta_bytes": 11007684608,
+      "fidelity_gate": null,
+      "vram_peak_mib": 10676,
+      "vram_peak_pct": 65.5,
+      "vram_post_mib": 10676,
+      "gpu_util_peak_pct": 44.0,
+      "gpu_util_mean_pct": 29.6,
+      "mem_util_peak_pct": 24.0,
+      "mem_util_mean_pct": 14.8,
+      "power_peak_w": 96.4,
+      "power_mean_w": 83.0,
+      "temp_peak_c": 56,
+      "samples": 393,
+      "cap_vram_70_pass": true,
+      "ram_peak_mib": 12940.9,
+      "cap_ram_peak_15g_pass": true
+    },
+    "VERBATIM_EDIT": {
+      "trials": 3,
+      "prompt_tokens": 946,
+      "requested_max_new": 1024,
+      "gen_tokens_median": 893,
+      "gen_tokens_trials": [
+        1024,
+        893,
+        893
+      ],
+      "dec_tps_median": 121.7,
+      "dec_tps_iqr": 17.8,
+      "dec_tps_q25": 111.3,
+      "dec_tps_q75": 129.1,
+      "dec_tps_trials": [
+        100.9,
+        121.7,
+        136.5
+      ],
+      "pf_tps_median": 250.7,
+      "avg_accept_median": 7.51,
+      "rss_mib": 12882.6,
+      "cap_ram_15g_pass": true,
+      "storage_read_delta_bytes": 14899478528,
+      "fidelity_gate": null,
+      "vram_peak_mib": 10676,
+      "vram_peak_pct": 65.5,
+      "vram_post_mib": 10676,
+      "gpu_util_peak_pct": 49.0,
+      "gpu_util_mean_pct": 28.5,
+      "mem_util_peak_pct": 21.0,
+      "mem_util_mean_pct": 10.2,
+      "power_peak_w": 97.1,
+      "power_mean_w": 78.6,
+      "temp_peak_c": 57,
+      "samples": 285,
+      "cap_vram_70_pass": true,
+      "ram_peak_mib": 12943.6,
+      "cap_ram_peak_15g_pass": true
+    },
+    "TOOL_CALLING": {
+      "trials": 1,
+      "prompt_tokens": 131,
+      "requested_max_new": 512,
+      "gen_tokens_median": 172,
+      "gen_tokens_trials": [
+        172
+      ],
+      "dec_tps_median": 60.3,
+      "dec_tps_iqr": 0.0,
+      "dec_tps_q25": 60.3,
+      "dec_tps_q75": 60.3,
+      "dec_tps_trials": [
+        60.3
+      ],
+      "pf_tps_median": 70.2,
+      "avg_accept_median": 3.93,
+      "rss_mib": 12882.6,
+      "cap_ram_15g_pass": true,
+      "storage_read_delta_bytes": 2447626240,
+      "fidelity_gate": {
+        "json_valid": true,
+        "count_ok": true,
+        "names_ok": true,
+        "args_schema_ok": true,
+        "exec_check_ok": true,
+        "passed": true,
+        "parsed_names": [
+          "read_file",
+          "run_cmd",
+          "patch_file"
+        ],
+        "error": null
+      },
+      "vram_peak_mib": 10676,
+      "vram_peak_pct": 65.5,
+      "vram_post_mib": 10676,
+      "gpu_util_peak_pct": 38.0,
+      "gpu_util_mean_pct": 26.3,
+      "mem_util_peak_pct": 17.0,
+      "mem_util_mean_pct": 8.5,
+      "power_peak_w": 88.7,
+      "power_mean_w": 68.2,
+      "temp_peak_c": 57,
+      "samples": 41,
+      "cap_vram_70_pass": true,
+      "ram_peak_mib": 12943.6,
+      "cap_ram_peak_15g_pass": true
+    }
+  }
+}
