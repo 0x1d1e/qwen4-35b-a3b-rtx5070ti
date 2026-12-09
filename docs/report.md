@@ -1,171 +1,109 @@
-# Where the time goes: fitting and accelerating Qwen4 on a 16 GB GPU
+# Fitting a 30.6 GiB MoE Model Inside 11.1 GiB VRAM at 215 tok/s
 
-*Research snapshot: 8 December 2026, through Wave 46. Measurements from one RTX 5070 Ti. This article distinguishes observed results, interpretations and open hypotheses.*
+`Qwen4-35B-A3B-Cyber-Q4_K_M` is a 35B-parameter sparse MoE model (40 layers, 256 routed experts per layer, top-8 active) totaling **30.62 GiB** on disk. Running it on a single 16 GB RTX 5070 Ti under Windows/WSL2 while reserving 30% of VRAM and >30 GiB of host RAM for desktop apps imposes a three-way budget:
 
-## The question
+- **VRAM <= 11.14 GiB** (`11,412 MiB` global including WDDM overhead)
+- **Host RAM <= 15.0 GiB** (`15,360 MiB` process tree + OS page-cache delta)
+- **CPU <= 12 cores** on an Intel Core i7-14700F (`8P + 12E`)
 
-A mixture-of-experts model does not execute every parameter on every token. Yet the inactive experts must still be accessible when the router selects them. For Qwen4-35B-A3B, an ordinary quantized checkpoint can exceed the GPU's capacity, forcing expert traffic across the host-device boundary. Even after the experts fit, decoding is constrained by small, irregular matrix operations and by the latency of producing each next token.
+At Wave 66—our first run satisfying all three caps at 0-DIFF greedy parity—`RUST_1K` decoded at `61.3 tok/s` and `VERBATIM_EDIT` at `116.0 tok/s`. By Wave 101 (`89dfd99`), those same workloads reach **94.5 tok/s** (`110.5` peak) and **197.4 tok/s** (`215.3` peak), with `CODE_1K` stepping at **38.4 verify steps/sec** (`26.0 ms/step`)—all without lowering quantization, breaking 0-DIFF parity, or exceeding any cap.
 
-We ask whether capacity, representation alignment and execution geometry can be optimized together on one particular machine. The answer so far is encouraging but narrow: **424.5 decode tok/s for one code-edit workload, 359.9 for a 2,048-token workload, and 421.7 for code editing with a 256 Ki-token allocation.** None of those numbers establishes the throughput of a 256 Ki-token *occupied* prompt.
-
-The [measurement receipts](evidence.md) and [reproduction guide](reproduce.md) are part of this article, not optional supplements.
-
-## 1. Three budgets, one autoregressive loop
-
-Think of an inference step as a pipeline with three independent constraints.
-
-```mermaid
-flowchart LR
-    A[Prompt / committed prefix] --> B[Draft candidate tokens]
-    B --> C[Target verifies candidate block]
-    C --> D[Commit accepted prefix and correction]
-    D --> E[Update KV and recurrent state]
-    E --> B
-    C -.-> F[Expert weights and GPU kernels]
-    E -.-> G[Host staging and synchronization]
-```
-
-**Capacity** determines whether the router can reach experts without demand-driven host transfers. **Acceptance** determines how much useful work a verification block commits. **Cycle latency** determines how frequently that work is repeated.
-
-For a run with $N$ verification cycles, let $c_i$ be committed output tokens in cycle $i$, and $t_i$ its elapsed decode time. If the intervals partition measured decoding,
-
-$$
-R_{\mathrm{decode}} = \frac{\sum_{i=1}^N c_i}{\sum_{i=1}^N t_i}
-= \frac{\overline{c}}{\overline{t}}.
-$$
-
-A full-match block, a rejected token, EOS, and a partial final block must be counted using actual committed tokens, not the requested draft length. Drafters are valuable only if the target accepts enough candidates to amortize the additional work. Conversely, improving acceptance alone does not remove synchronization or memory traffic.
-
-The historical llama.cpp receipts report draft length as `dl`; qwen4_fast receipts record `avg_acc`. These fields are retained as recorded: until their definitions and instrumentation are reconciled, do not equate them or derive exact cycle latency from `avg_acc`.
-
-The [machine manifest](../benchmarks/machine-manifest.json) describes 70 SMs, 48 MiB L2, compute capability 12.0, an i7-14700F, approximately 47 GiB system RAM and WSL2 Linux. It records CUDA 12.9 and driver 617.42. These are snapshot metadata, not proof every historical measurement ran with identical clocks or software.
-
-## 2. Capacity: make expert access local
-
-The first route was a smaller target. A Q4_K_M configuration with CPU-resident experts is the historical starting point; its reported 69.48 tok/s code-edit result is not present in the currently linked Wave 1C JSON, so it is not used as a verified speedup denominator.
-
-An NVFP4/Q2K configuration without drafting recorded 138.39 decode tok/s for code editing. A later L4-Fast NVFP4 configuration reached 201.89, but a separate occupied-context probe failed near 64 Ki tokens. Smaller is not automatically better.
-
-| Experiment | Observation | What it establishes |
-|---|---|---|
-| [Wave 1C](../benchmarks/wave1c_sm120_nvfp4.json), NVFP4/Q2K, no draft | 138.39 decode tok/s | A GPU-resident quantized path can be fast. |
-| [Wave 6](../benchmarks/wave6_l4_200_and_sub10g.json), L4-Fast | 201.89 decode tok/s | High speed on a short edit. |
-| [Wave 7](../benchmarks/wave7_occupied_niah_256k.json), occupied probe | FAIL at 61,951 prompt tokens | The earlier fast route did not establish long-context recall. |
-| [Wave 14](../benchmarks/wave14_verify_sub10g.json), Sub10G-MTP | 3/3 retrieval passes, up to 63,946 prompt tokens | The new route passed these particular probes. |
-
-The next experiment starts from the GSQ-RCO-IQ2_S checkpoint, then selectively requantizes tensors into Sub10G-MTP using the [explicit tensor recipe](../scripts/gsq_sub10g_mtp_types.txt) and [builder](../scripts/build_gsq_sub10g_mtp.sh). The recipe targets routed expert matrices **and** output and token-embedding tensors; untargeted tensors use COPY. It is not a proof that every dense tensor is byte-identical, or that quality relative to BF16 is unchanged. The historical report estimates GPU weights at 9.34 GiB versus 12.46 GiB before this step; a complete tensor-byte/hash manifest is needed to independently establish those footprints.
-
-The current packer replaces the target's embedding tensor with the source GSQ embedding for BF16 UVA access and supplies a separate PLE GGUF. Thus zero expert offload is a placement goal, **not zero host RAM**. Quantization and placement must be evaluated separately.
-
-The likely explanation for the L4 failure is accumulated quantization error; the receipts establish failure, not its unique cause. A matched one-tensor-family ablation would test that mechanism.
-
-## 3. Acceptance: the right hidden state matters
-
-Speculative drafting is a representation-matching problem. DFlash2 predicts candidates using intermediate target activations. If training used one representation and inference supplies another, the target may reject otherwise plausible continuations.
-
-The Qwen4 graph offers two candidates for a hidden-state tap: the mean over hyper-connection streams and the attention read mixture. The current [qwen4exp.cpp](../engines/llama.cpp/src/models/qwen4exp.cpp) uses the latter (`attn_mix.cur`) by default; `LLAMA_QWEN4_DFLASH_MEAN` selects the mean. This is a concrete mechanism, not simply a change in draft depth.
-
-The [Wave 19B receipt](../benchmarks/wave19b_df2_hcmix.json) shows why workload-specific reporting matters:
-
-| DFlash2 configuration | Code edit decode | Code edit dl | Sustained decode | Sustained dl |
-|---|---:|---:|---:|---:|
-| Q8, FlashHead 32 | 279.17 | 4.16 | 316.97 | 4.80 |
-| Q8, no FlashHead | 315.33 | 4.68 | 292.66 | 4.52 |
-| Pruned d2t40k | 276.35 | 4.00 | 305.02 | 4.47 |
-
-The best code-edit and sustained numbers come from different configurations. The historical account attributes a large acceptance improvement to the tap correction; the checked-in Wave 19B file does not contain the pre-fix control. A same-prompt, same-weight A/B with both taps would isolate the effect.
-
-Native MTP and FlashHead remain useful alternative paths. [Wave 14](../benchmarks/wave14_sub10g_270tps.json) compares draft depth 3 versus 4 and FlashHead on/off; the faster setting depends on workload. More draft slots are not always better.
-
-## 4. Cycle latency: remove work the GPU should not have to wait for
-
-### The graph is part of the algorithm
-
-At Wave 21B, the GSQ Q8 no-FlashHead sustained run reports 328.58 tok/s and `dl=5.31`. If dl counts committed tokens per cycle, that implies 16.16 ms per cycle. [Wave 32–37's audit](../benchmarks/wave32_37_baremetal_audit.json) reports the following interventions:
-
-- Setting `GGML_CUDA_GRAPH_CHUNK_SIZE=0` reduced launches from 16.5 to 2 per cycle (reported −0.57 ms/cycle).
-- A 4 MiB pinned asynchronous H2D ring, enabled by `GGML_CUDA_ASYNC_SET_TENSOR=1`, replaced frequent blocking synchronizations (reported −0.83 to −0.90 ms/cycle).
-- Disabling the split-K floating-point atomic accumulation path by default restored repeatability in the measured Gated DeltaNet path. See [mmf.cuh](../engines/llama.cpp/ggml/src/ggml-cuda/mmf.cuh).
-
-The resulting 128 Ki allocated-context llama.cpp run reports 352.22 code-edit and 350.93 sustained decode tok/s. The recorded repeatability check spans 256 tokens and 62 rollbacks. The same audit also reports a 0.0087 log-probability shift between batch-1 and batch-8 accumulation orders; exact tokens are not a blanket bitwise-logit guarantee.
-
-### Map expert rows to the hardware
-
-A 32-lane warp is not inherently the best unit for a short expert matrix row. The [vendored MMVQ kernel](../engines/llama.cpp/ggml/src/ggml-cuda/mmvq.cu) implements a half-warp path and register-hoisted quantized dot products. The intent is to assign fewer lanes per row and reuse activations across output rows. Historical microbenchmarks report improvements, but their full run-level timing receipts are not checked in; treat those detailed kernel deltas as engineering observations, not reproduced measurements.
-
-### Replace the scheduler, then tune the specialized graph
-
-The alternative [qwen4_fast engine patch](../patches/qwen4_fast_iq1s.patch) moves beyond incremental changes to llama.cpp. It specializes the forward and verify path and removes general-purpose graph scheduling from the hot path. The patch implements a missing IQ1_S dispatch and dot/dequantization functions, 256-thread gate/up launches, multi-row half-warp expert-down kernels, pinned step I/O, vectorized embedding loads, GDN buffer reuse, nonoverlapping context taps and 490 lm-head parts (seven waves across 70 SMs).
-
-The missing IQ1_S dispatch was a correctness defect: omitting a quantized tensor type can silently skip expert computation. The [Wave 38 receipt](../benchmarks/wave38_qwen4_fast_iq2s_128k.json) reports exact agreement after the fix for two 256-token tests; it does not independently compare qwen4_fast with llama.cpp or BF16 outputs.
-
-| Same reported target/draft family, 128 Ki allocation | Rust decode | Code edit decode | Sustained decode |
-|---|---:|---:|---:|
-| [Wave 40](../benchmarks/wave40_qwen4_fast_sub10g_dfq8_128k.json), IQ1_S fix | 364.0 | 406.8 | 296.2 |
-| [Wave 41](../benchmarks/wave41_qwen4_fast_sm120_bidir_128k.json), bundled changes + bidirectional/8K draft | 369.1 | 413.7 | 215.2 |
-| [Wave 42](../benchmarks/wave42_qwen4_fast_sm120_moe_128k.json), causal 2048 + kernel tuning | 380.4 | 424.5 | 359.9 |
-
-Wave 42 improves over Wave 40 by 4.35% on code edit and 21.5% on sustained generation, at the same reported 10,961 MiB GPU-memory delta. These changes were bundled: the data do not assign a causal fraction of the improvement to each kernel. Wave 41 shows why a shorter edit cannot stand in for sustained decoding.
-
-![Throughput by workload and mode at Wave 42](../assets/workloads.svg)
-
-*Figure 1. Actual Wave 42 decode rates, grouped by workload. DFlash2 wins on these three prompts; hybrid-copy is a conditional optimization for long verbatim spans, not a generally faster default. The source also records wall throughput and power.*
-
-## 5. Context: capacity is not occupancy
-
-Context allocation answers whether the engine reserves enough addressable space. Occupancy answers how much prompt it has actually processed. At long context, prefill, cache movement, recurrent state and draft acceptance can affect throughput differently.
-
-In the current path, doubling the allocation from 131,072 to 262,144 raises the before/after GPU-memory delta from 10,961 to 11,717 MiB (+756 MiB) and reduces the recorded short code-edit decode rate by 0.66%. This is not evidence for flat speed at increasing occupied depth.
-
-![Prefill and short-response decode rates against occupied prompt length](../assets/occupied-context.svg)
-
-*Figure 2. Wave 45 and Wave 46 needle probes; each point is a single recorded case. The final point uses the 256 Ki allocation. The 120 Ki case is explicitly flagged because the stored response is truncated. Prefill and short-response decode have separate scales.*
-
-| Occupied prompt | Prefill tok/s | Decode tok/s | Stored response evidence |
-|---:|---:|---:|---|
-| 8,192 | 5,033.6 | 135.0 | Exact needle |
-| 32,768 | 5,055.0 | 200.9 | Exact needle |
-| 65,536 | 5,029.1 | 225.3 | Exact needle |
-| 98,304 | 4,995.4 | 198.5 | Exact needle |
-| 122,880 | 4,995.8 | 224.4 | PASS flag, truncated output does not show needle |
-| 253,952 | 4,412.9 | 186.9 | Exact needle; nine output tokens |
-
-Sources: [Wave 45](../benchmarks/wave45_qwen4_fast_niah_128k.json), [Wave 46](../benchmarks/wave46_qwen4_fast_256k.json). Six PASS flags are reported, five directly supported by stored exact-answer strings. The 248 Ki request took 57.65 seconds overall, with 0.2 rounded wall tok/s. A retrieval response is not a long-generation benchmark.
-
-A meaningful long-context result should pair these occupancy points with fixed 1,024- and 2,048-token generations, uncached prompt verification, multiple needle depths, exact output token counts and repeated wall/engine timing. It should report failures and context overflow, not just successful short responses.
-
-## 6. What did not work
-
-A negative result is useful when it distinguishes two explanations. Here are the most informative cases.
-
-| Intervention | Observed outcome | Interpretation / scope |
-|---|---|---|
-| [Wave 30](../benchmarks/wave30_bypass_sched.json), scheduler bypass | First divergent token at 103 | Speed gain rejected without parity. |
-| [Wave 32–37](../benchmarks/wave32_37_baremetal_audit.json), variable draft buckets | 237.4 vs 352.2 code-edit tok/s | Fixed batch 8 won the reported sweep; graph churn is a plausible explanation. |
-| [Wave 41](../benchmarks/wave41_qwen4_fast_sm120_bidir_128k.json), bidirectional/8K draft | Sustained 215.2 vs 359.9 in Wave 42 | Restoring the causal/window configuration coincides with recovery; bundled changes prevent a single-variable inference. |
-| [Wave 42](../benchmarks/wave42_qwen4_fast_sm120_moe_128k.json), hybrid-copy | 411.0 vs 424.5 code edit | Repeated prompt substrings alone do not guarantee useful next tokens. |
-| [Wave 43](../benchmarks/wave43_qwen4_fast_sm120_reghoist_128k.json), register hoist | 421.8 vs 424.5 code edit | Hoisting that helped llama.cpp did not improve this kernel; register pressure is a candidate mechanism. |
-| [Wave 44](../benchmarks/wave44_qwen4_fast_sm120_l2arena_128k.json), persistent L2 arena | 423.7 vs 424.5 code edit; 381.6 vs 380.4 Rust | No clear win without repeated-run variance. |
-
-Other historical experiments (native MTP quantization, draft vocabulary pruning, CUDA quant kernels, speculative depth, KV tiering) remain indexed in the [evidence ledger](evidence.md). Unexecuted proposals, such as larger verification trees and deeper draft slots, are hypotheses rather than measured failures.
-
-## 7. What about other engines?
-
-The aim is not to declare a universal winner. Basalt's [Wave 18 receipt](../benchmarks/wave18_basalt_v071_256k.json) provides wall throughput of 243.46, 322.97 and 346.37 tok/s for Rust, code edit and sustained respectively, with device-wide memory samples. The qwen4_fast Wave 42 wall results are 376.2, 415.9 and 357.3, but at a different allocation, and no complete identical-prompt/model/configuration manifest is present. Strata and the 69.48 tok/s starting point appear in the historical report without complete comparable raw receipts.
-
-A fair engine comparison would hold model weights (or explicitly compare a quality/speed Pareto frontier), tokenizer, prompts, temperature, output limits, occupancy, cache state and power limits fixed. It would separate process memory estimates from whole-device usage and include host RSS, page faults, PCIe traffic and repeated measurements. Until then the numbers are observations, not a ranked leaderboard.
-
-## 8. The remaining frontier
-
-The strongest next experiment is not another isolated peak. It is a fully occupied-context, sustained-generation surface with reproducible quality and hardware measurements.
-
-- **Execution:** instrument committed tokens per cycle and actual draft/verify/commit timings; profile dead expert CTAs and host staging. Test dynamic active-expert dispatch against Wave 42 with parity first.
-- **Acceptance:** compare DFlash2 Q8 and Q4, native MTP, and prompt-copy on fixed workloads; record per-cycle accepted lengths and output equivalence. An updated MTP checkpoint must be evaluated independently, not assumed to benefit DFlash2.
-- **Capacity:** measure peak GPU delta, host RSS and expert residency at every occupancy. Validate the strict sub-10 GiB alternative separately; do not combine its speed and memory with the flagship.
-- **Quality:** run paired quantization and engine baselines on fixed coding, reasoning, structured/tool and retrieval suites. Store full output or token hashes, model/upstream SHA and repeated-run distributions.
-
-At 424.5 tok/s, reaching 500 with unchanged mean committed tokens would require a 15.1% reduction in mean decode time per committed token. That is a quantitative target, not a prediction. The central lesson is simpler: **optimize useful committed work per unit time, under explicit memory and correctness constraints.**
+This report documents *why* each bottleneck dominated when it did, the exact mechanism that removed it, and the ideas that failed.
 
 ---
 
-[Evidence ledger](evidence.md) · [Reproduce and extend](reproduce.md) · [Raw JSON](../benchmarks/)
+## 1. Where the 30.62 GiB Lives
+
+A naive split puts layers on GPU and spills whole layers to CPU. That wastes GDDR7 bandwidth on rarely routed experts and forces dense attention/GDN projections over PCIe. Instead, we partition by tensor access frequency:
+
+```text
+30.62 GiB Q4_K_M Weights + KV + Drafter
+├── GDDR7 VRAM (11.10 GiB peak / 69.7% global)
+│   ├── Dense Attn / GDN / Shared Experts / lm_head   2.50 GiB  (100% resident, INT8-TC packed)
+│   ├── INT4 KV Cache (131,072 ctx, 10 QSA layers)    0.68 GiB  (100% resident)
+│   ├── DFlash2 Speculative Drafter (Q4_0)            0.40 GiB  (100% resident)
+│   ├── Hot Routed Experts + Idle Prefill Slab Cache ~6.90 GiB  (online decaying-LFU)
+│   └── Per-layer CUDA Graphs + WDDM overhead        ~0.62 GiB
+├── Host DDR5 RAM (13.26 GiB peak / 15.0 GiB cap)
+│   └── Cold Routed Experts (Q4_K)                  ~10.0 GiB   (executed in-place on 12T AVX-VNNI)
+└── NVMe SSD via O_DIRECT (0.1 MiB page-cache delta)
+    ├── Per-Layer Token Embeddings (PLE, IQ4_NL)     10.73 GiB  (20 MiB lock-free hot cache)
+    └── Token Embeddings (BF16)                       0.95 GiB  (16 MiB lock-free hot cache)
+```
+
+Two properties make this split fast:
+
+1. **PLE and token embeddings are sparse row lookups.** Reading only the active token rows via 12-thread `O_DIRECT` `pread()` cuts host RAM by `11.68 GiB` (`26.05 -> 13.26 GiB`) while adding `< 0.1 MiB` of OS page-cache pressure.
+2. **Cold MoE experts never cross PCIe as weights.** A single `Q4_K` expert weighs `1.69 MiB`; the quantized activation vector for one token weighs `2.0 KiB`. Computing cold experts in DDR5 on AVX-VNNI and exchanging only activations reduces PCIe traffic by >180×.
+
+---
+
+## 2. Anatomy of One Speculative Verify Step
+
+DFlash2 drafts `T` candidate tokens per step (`T ∈ {4, 6, 8}` chosen dynamically by draft confidence). Every layer executes hot and cold experts concurrently:
+
+```text
+[GPU Stream: Blackwell sm_120a]                    [CPU Pool: 8P + 4E AVX-VNNI]
+   │                                                  │
+   ├─ g_l_pre[b][l] (CUDA Graph)                      │  (spinning hot, 0 OS wakeups)
+   │   ├─ Attention / GDN + Router                    │
+   │   └─ k_mirror_cold_d2h ──(zero-copy D2H)────────▶├─ Dynamic 32-row GU tile steal
+   │                                                  │   └─ Last tile runs parallel AVX2 Q8 quant
+   ├─ g_l_moe[b][l] (CUDA Graph)                      ├─ In-place spin barrier (no second wake)
+   │   ├─ Hot Experts (GDDR7 INT8-TC)                 ├─ Dynamic 64-pair DN tile steal
+   │   └─ (overlapped with CPU cold MoE)              │   ├─ M==1: 4-row zero-spill AVX-VNNI
+   │                                                  │   └─ M==2: 2-row zero-spill AVX-VNNI
+   ├─ k_hc_combine_cvec_norm_q8 ◀─(zero-copy H2D)─────┴─ AVX2 deterministic per-token reduction
+   │   (fuses cold sum via 64-bit slot bitmask)
+```
+
+---
+
+## 3. Three Bottleneck Regimes (Waves 66 → 101)
+
+Profiling every layer (`BW_PROFILE_LAYERS=1`) revealed three distinct regimes. Optimizing the wrong regime barely moved wall-clock speed; removing the active bottleneck jumped throughput by 10–43% per wave.
+
+| Wave | Commit | Mechanism | `RUST_1K` | `CODE_1K` | `CODE_EDIT_1K` | `VERBATIM_EDIT` | `TOOL` | `SUST_16K` |
+| :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| 66 | `wave66` | 0-DIFF parity + `O_DIRECT` PLE | 61.3 | 71.4 | — | 116.0 | 55.4 | — |
+| 91 | `532b006` | `10850 MiB` cap + 131K sweep | 69.9 | 73.5 | 86.1 | 136.2 | 62.9 | 65.8 |
+| 95 | `31dd80d` | Hot P-core spin + AVX2 Q8 quant | 67.1 | 77.3 | 71.0 | 133.8 | 71.8 | 66.7 |
+| 97 | `050293c` | Zero-copy `cudaHostAllocMapped` D2H/H2D | 73.3 | 82.8 | 93.5 | 143.7 | 74.6 | 82.0 |
+| 98 | `2be8f38` | AVX2 per-token reduce fused into combine | 75.1 | 79.8 | 90.6 | 150.4 | 73.3 | 72.4 |
+| 99 | `2c6a31a` | Per-layer CUDA graphs (`B=1,8`) + `8P+4E` | 78.9 | 93.3 | 107.4 | 182.1 | 83.8 | 78.2 |
+| 100 | `9d9ba92` | Dynamic tile steal + fused barrier + `M==2` | 85.5 | 104.7 | 101.3 | 178.3 (`206.2` pk) | 88.5 | 94.9 |
+| **101** | **`89dfd99`** | **Graphs for all `B={1,4,6,8}` + 4-row `M==1`** | **94.5** | **117.1** | **145.3** | **197.4 (`215.3` pk)** | **102.7** | **96.3** |
+
+*All numbers are median decode tok/s (`n=3` on 1K suites, `n=1` on `TOOL` and `SUST_16K`). Peak values shown where relevant.*
+
+### Regime A: Host-Device Synchronization & Copy Overhead (Waves 94–98)
+On WSL2 WDDM, small synchronous copies and scatter kernels stall the command queue.
+- **Zero-copy mapped host buffers (Waves 96–97)**: Moving `h_cold_packed` and cold activation mirrors to `cudaHostAllocMapped` eliminated 80 explicit `cudaMemcpyAsync` calls per step.
+- **CPU-side deterministic reduction (Wave 98)**: Cold experts used to scatter partial `[B, 8, 2048]` buffers to GPU (`k_scatter_cold_part8`). Reducing cold slots per token in ascending slot order on AVX2—and passing a 64-bit cold slot bitmask to `k_hc_combine_cvec_norm_q8`—deleted 40 kernel launches/step, cut PCIe cold H2D volume by **4.4×** (`2.18 -> 0.05 ms`), and preserved bit-exact FP32 accumulation order.
+
+### Regime B: The WSL2 WDDM Launch Tax (Waves 99 & 101)
+On-demand `O_DIRECT` PLE reads happen on the CPU between layers, which prevents capturing the entire 40-layer forward pass into a single CUDA Graph. Without graphs, each decode step submitted ~1,040 eager WDDM kernel launches.
+- **Per-layer graph splitting (Wave 99)**: Splitting each layer into two reusable graphs (`g_l_pre` before the CPU cold handoff and `g_l_moe` during CPU cold execution) removed ~920 WDDM launches/step for only `+24 MiB` VRAM.
+- **Closing the adaptive-`T` graph hole (Wave 101)**: Wave 99 only captured `B=1` and `B=8`. Profiling showed adaptive speculation (`T ∈ {4, 5, 6, 8}`) spent **50–70% of steps** at `T=4, 5, 6`, silently falling back to eager WDDM launches. Restricting `T_GRID = {4, 6, 8}` and capturing per-layer graphs for all `B ∈ {1, 4, 6, 8}` (`+20 MiB` VRAM) produced the single largest jump across non-verbatim workloads: `CODE_EDIT_1K` **+43.4%**, `TOOL_CALLING` **+16.0%**, `CODE_1K` **+11.8%**, `RUST_1K` **+10.5%**.
+
+### Regime C: Heterogeneous Core Stragglers & Register Pressure (Waves 99–101)
+Microbenchmarking 12-thread DDR5 streaming read bandwidth on the i7-14700F exposed a surprising hardware constraint:
+- `8P + 4SMT` (hyperthreads on P-cores): **61.09 GB/s**
+- `8P + 4E` (12 physical cores): **69.00 GB/s** (+12.9%)
+- `8P` only: **73.86 GB/s** (higher per-core BW, but lower AVX-VNNI ALU throughput)
+
+Switching `PCORE_MAP[12]` to `8P + 4E` (`{0,2,4,6,8,10,12,14,16,17,18,19}`) raised DDR5 bandwidth, but exposed a new bottleneck: **static equal row chunking stalled 8 fast P-cores waiting for 4 slower E-cores at 80 barriers/step.**
+
+- **Dynamic work-stealing + fused barrier (Wave 100)**: Replaced static chunking with lock-free atomic tile stealing (32-row Gate/Up tiles, 64-pair Down tiles). The last thread finishing a token's Gate/Up tiles runs `quantize_f32_512_to_q8` inline, then all 12 threads sync on a single in-place spin counter before stealing Down tiles—eliminating 40 thread-pool wakeups/step and letting P-cores absorb ~2× the work of E-cores automatically.
+- **Zero-spill AVX-VNNI microkernels (Waves 99–101)**: Added register-resident fast paths for `M==1` (4-row unrolled Down projection, `cpu_dot_q4k_4rows_m1`) and `M==2` (2-row unrolled), cutting stack spills and halving activation reloads from L1.
+
+---
+
+## 4. Negative Results & Dead Ends
+
+Four plausible optimizations failed verification and were reverted:
+
+1. **Zero-syscall GPU→CPU spin flag (`h_cold_sync_flag` + `__threadfence_system()`, Wave 98)**: Attempted to replace `cudaEventQuery` with a pinned host flag written by the GPU. Under WSL2 WDDM, host-visible coherence lagged the flag write, failing greedy parity at token 1 (`1/128 DIFF`) for `< 0.3 ms` potential gain. Reverted immediately.
+2. **GPU Cold Expert Offload (`BW_GPU_COLD_PCT=25`, Wave 100)**: Moving 25% of cold experts onto GPU execution diverged at token 4 (`RUST_1K 4/256`, `TOOL_CALLING 7/324`) due to FP32 reduction-order differences between CUDA and AVX-VNNI. Permanently locked `BW_GPU_COLD_PCT=0`.
+3. **Disabling Adaptive Speculation (`BW_ADAPTIVE_SPEC=0`, Wave 101)**: Tested fixing `T=4` to keep graph count minimal. `VERBATIM_EDIT` collapsed from `178.3` to `112.8 tok/s` (`acc 7.51 -> 3.98`). Led directly to capturing graphs for all `B ∈ {1, 4, 6, 8}` instead.
+4. **Aggressive Staging Promotion (`stage_promo_q<512, promo=32`, Wave 93)**: Increased cold-to-hot churn without improving hit rate; reverted to `q<64, promo=24`.
