@@ -23,3 +23,10 @@ engines/llama.cpp/.github/
 engines/llama.cpp/.devops/
 engines/llama.cpp/examples/llama.android/
 engines/qwen4_fast/
+
+# Wave 55-61 Blackwell Q4_K_M binary artifacts
+*.q4iq
+engines/baselines/
+engines/blackwell_q4km/blackwell_q4km
+engines/blackwell_q4km/blackwell_q4km.new
+!engines/blackwell_q4km/profiles/*.bin

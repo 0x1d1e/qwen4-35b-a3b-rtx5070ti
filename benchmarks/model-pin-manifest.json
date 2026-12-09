@@ -1,0 +1,46 @@
+{
+  "schema": "qwen4.model_pin.v2",
+  "updated": "2026-12-08",
+  "policy": {
+    "exclusive_target": "Qwen4-35B-A3B-Cyber-GGUF Q4_K_M",
+    "lower_quant_fallback": "PROHIBITED",
+    "frozen_context_tokens": 131072,
+    "frozen_max_generation_tokens": 16384,
+    "retired_targets": ["256K context optimization", "GSQ-RCO-IQ2_S", "GSQ-RCO-Sub10G-MTP", "L4-Fast NVFP4"]
+  },
+  "target_model": {
+    "repo_id": "sergiogmn/Qwen4-35B-A3B-Cyber-GGUF",
+    "revision": "2632aa1e9d49e6f005868d53ce26115cf102750d",
+    "filename": "Qwen4-35B-A3B-Cyber-Q4_K_M.gguf",
+    "local_path": "models/Qwen4-35B-A3B-Cyber-Q4_K_M/Qwen4-35B-A3B-Cyber-Q4_K_M.gguf",
+    "size_bytes": 32891809632,
+    "sha256": "ec9f7bb8f191c4e89771199f17a8f32d0472d8fcd2707f4c9daffeab073e6d4a",
+    "quant_breakdown": {
+      "Q4_K": {"tensors": 122, "gib": 16.877, "role": "120 routed expert tensors (40L x 256E x 1.6875 MiB) + 2 small dense"},
+      "IQ4_NL": {"tensors": 1, "gib": 10.729, "role": "per_layer_token_embd.weight (PLE n-gram table, host RAM)"},
+      "Q8_0": {"tensors": 304, "gib": 2.585, "role": "dense attention/GDN/shared experts/lm_head/token_embd"},
+      "BF16": {"tensors": 131, "gib": 0.347, "role": "hyper-connections FFN and small gates"},
+      "F32": {"tensors": 324, "gib": 0.085, "role": "norms, routers, vectors"}
+    }
+  },
+  "speculative_drafter": {
+    "repo_id": "chenwainuo/Qwen4-35B-A3B-qwen4_fast",
+    "revision": "4f5b1a03cd9d3d27ea3d81ef5b4161d2bd092def",
+    "filename": "iq3_xxs/dflash2_q4.q4iq",
+    "local_path": "models/DFlash2/dflash2_q4.q4iq",
+    "size_bytes": 421546496,
+    "sha256": "315ed661c82d1be9ca05885bb631689ac075f2e732137939a26d355168d4d208",
+    "fidelity_guarantee": "Lossless speculative verification by Qwen4-35B-A3B-Cyber-Q4_K_M target (0-diff greedy parity)"
+  },
+  "hardware": {
+    "gpu": "NVIDIA GeForce RTX 5070 Ti",
+    "arch": "sm_120a (Blackwell)",
+    "vram_mib": 16303,
+    "gddr7_bw_gbps": 896.0,
+    "l2_cache_mib": 48,
+    "cpu": "Intel Core i7-14700F (28 threads, AVX2/AVX-VNNI)",
+    "ram_gib": 47.0,
+    "cuda_compiler": "nvcc 12.9.86",
+    "driver": "615.78.05 / KMD 617.42 (WSL2)"
+  }
+}

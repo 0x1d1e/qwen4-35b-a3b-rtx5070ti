@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
-export QWEN4_ROOT="${QWEN4_ROOT:-$HOME/qwen4-35b-a3b-rtx5070ti}"
+# Shared environment defaults for Qwen4-35B-A3B-Cyber-Q4_K_M on RTX 5070 Ti (Blackwell sm_120a)
+export QWEN4_ROOT="${QWEN4_ROOT:-/home/kosal/qwen4-35b-a3b-rtx5070ti}"
 export MODELS="${MODELS:-$QWEN4_ROOT/models}"
-export LOGS="${LOGS:-$QWEN4_ROOT/logs}"
-export LLAMA_SRC="$QWEN4_ROOT/engines/llama.cpp"
-export LLAMA_BUILD="${LLAMA_BUILD:-$LLAMA_SRC/build-sm120}"
-export MODEL="${MODEL:-$MODELS/GSQ-RCO-IQ2_S/Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf}"
-export ENGRAM="${ENGRAM:-$MODELS/GSQ-RCO-IQ2_S/ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf}"
-export PATH="/usr/local/cuda/bin:/usr/lib/wsl/lib:$PATH"
-ensure_dirs() {
-  mkdir -p "$MODELS" "$LOGS"
-}
+export CYBER_GGUF="$MODELS/Qwen4-35B-A3B-Cyber-Q4_K_M/Qwen4-35B-A3B-Cyber-Q4_K_M.gguf"
+export CYBER_Q4IQ="$MODELS/Qwen4-35B-A3B-Cyber-Q4_K_M/cyber_q4km.q4iq"
+export DFLASH2_Q4IQ="$MODELS/DFlash2/dflash2_q4.q4iq"
+export TOKENIZER_DIR="$MODELS/DFlash2/tokenizer-compat"
+export BW_ENGINE="$QWEN4_ROOT/engines/blackwell_q4km/blackwell_q4km"
+export BW_SERVE="$QWEN4_ROOT/engines/blackwell_q4km/tools/serve_q4km.py"
+export BW_PROFILE="$QWEN4_ROOT/engines/blackwell_q4km/profiles/cyber_q4km_q4ep.bin"
+export FROZEN_CTX=131072
+export FROZEN_MAX_GEN=16384
+export PATH="/usr/lib/wsl/lib:/usr/local/cuda/bin:${PATH}"
+export LD_LIBRARY_PATH="/usr/local/cuda/lib64:/usr/lib/wsl/lib:${LD_LIBRARY_PATH:-}"
+export PY_BIN="${QWEN4_PY:-/opt/miniforge/envs/ocr/bin/python3.12}"
+[ -x "$PY_BIN" ] || PY_BIN="python3"

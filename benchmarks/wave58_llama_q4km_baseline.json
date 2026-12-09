@@ -1,0 +1,62 @@
+{
+  "schema": "qwen4.llama_q4km_baseline.v1",
+  "engine": "llama-server-sm120",
+  "cases": {
+    "rust_1k": {
+      "wall_s": 10.63,
+      "prompt_tokens": 67,
+      "gen_tokens": 512,
+      "pf_tps": 35.9,
+      "dec_tps": 58.3,
+      "gpu": {
+        "vram_used_mib": 15624,
+        "vram_total_mib": 16303,
+        "power_w": 108.88,
+        "temp_c": 51,
+        "gpu_util_pct": 41
+      }
+    },
+    "code_edit_1k": {
+      "wall_s": 8.97,
+      "prompt_tokens": 121,
+      "gen_tokens": 512,
+      "pf_tps": 204.6,
+      "dec_tps": 61.2,
+      "gpu": {
+        "vram_used_mib": 15628,
+        "vram_total_mib": 16303,
+        "power_w": 110.9,
+        "temp_c": 52,
+        "gpu_util_pct": 41
+      }
+    },
+    "occ_8k": {
+      "wall_s": 10.83,
+      "prompt_tokens": 8163,
+      "gen_tokens": 128,
+      "pf_tps": 957.0,
+      "dec_tps": 56.0,
+      "gpu": {
+        "vram_used_mib": 15628,
+        "vram_total_mib": 16303,
+        "power_w": 113.43,
+        "temp_c": 54,
+        "gpu_util_pct": 43
+      }
+    },
+    "occ_32k": {
+      "wall_s": 33.96,
+      "prompt_tokens": 32756,
+      "gen_tokens": 128,
+      "pf_tps": 1047.8,
+      "dec_tps": 48.0,
+      "gpu": {
+        "vram_used_mib": 15628,
+        "vram_total_mib": 16303,
+        "power_w": 125.03,
+        "temp_c": 57,
+        "gpu_util_pct": 53
+      }
+    }
+  }
+}
