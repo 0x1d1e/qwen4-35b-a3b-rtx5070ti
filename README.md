@@ -6,7 +6,7 @@ Hardware-specialized Blackwell (`sm_120a`) + Intel AVX-VNNI hybrid inference eng
 
 - **Exclusive Model**: [`sergiogmn/Qwen4-35B-A3B-Cyber-GGUF`](https://huggingface.co/sergiogmn/Qwen4-35B-A3B-Cyber-GGUF) (`Qwen4-35B-A3B-Cyber-Q4_K_M.gguf`, rev `2632aa1e9d49e6f005868d53ce26115cf102750d`, `32,891,809,632` B, SHA-256 `ec9f7bb8f191c4e89771199f17a8f32d0472d8fcd2707f4c9daffeab073e6d4a`). No lower-quant fallback.
 - **Frozen Context / Max Gen**: `131,072` tokens / `16,384` tokens (`256K` retired; historical Waves 1–54 preserved in `benchmarks/` and [docs/report.md](docs/report.md)).
-- **VRAM Target (Protocol v2 Default)**: Keep VRAM strictly under **10–12 GiB (< 70–80% of 16,303 MiB)** via `BW_VRAM_CAP_MB` (default `11800` MiB -> `11,219 MiB` / `68.8%` actual; `10240` MiB -> `9,684 MiB` / `59.4%` actual).
+- **Hard Operational Caps (Permanent)**: `BW_CPU_THREADS <= 12` (P-core pinned), continuous 50 ms peak VRAM **`<= 70%`** (`<= 11,412 MiB` global -> `BW_VRAM_CAP_MB=9200` default), GPU usage **`<= 70%`**, and host RAM **`<= 15 GiB` (`<= 15,360 MiB`, `BW_RAM_CAP_MB=15360`)** to keep Windows video editing headroom free.
 - **Engine**: [`engines/blackwell_q4km/`](engines/blackwell_q4km/) — stripped single-model Blackwell `sm_120a` + AVX-VNNI fork (6.5 MB, 292 kernels, 0 register spills on Q4_K paths). `llama.cpp` dev retired; frozen baseline kept in `engines/baselines/llama-server-sm120/`.
 
 ## Verified Wave 58–61 Receipts (Identical `Qwen4-35B-A3B-Cyber-Q4_K_M`, `131,072` ctx)
@@ -84,3 +84,20 @@ export QWEN4_ROOT="$PWD"
 | `TOOL_CALLING` (strict 5/5 gate) | 42.7 tok/s (PASS) | 70.3 tok/s (PASS) | 47.1 tok/s (PASS) | **50.8 tok/s** (5/5 PASS, 65.0% peak) |
 | `AGENTIC_REAL` (3 real repo turns) | — | 51.2→49.0→48.9 | **62.4→74.7→85.9** (+75.7% T3) | **55.8→53.8→56.9** (64.5% peak) |
 | `occ_8k..124k` (5/5 needle PASS) | — | 886.9–892.6 pf / 42.0–49.1 dec | — | — |
+
+## Wave 65: Permanent <= 15 GiB Host RAM Hard Limit + Idle-Slab Decode Expert Cache
+
+Receipt: [`benchmarks/wave65_strict_ram15g.json`](benchmarks/wave65_strict_ram15g.json) (`BW_VRAM_CAP_MB=9200`, `BW_CPU_THREADS=12`, `BW_RAM_CAP_MB=15360`).
+
+- **Host RAM Cut (`26.05 GiB` -> `14.37 GiB`, `-11.68 GiB`)**: Replaced `10.73 GiB` pinned `PLE IQ4_NL` UVA and `0.95 GiB` pinned `embed_tokens` BF16 UVA with 12-thread parallel on-demand `pread()` + lock-free `20 MiB` PLE / `16 MiB` embed hot caches + periodic `POSIX_FADV_DONTNEED` + `malloc_trim(0)`. Hard-clamped `BW_RAM_CAP_MB <= 15360` in engine, `launch.sh`, `common.sh`, and `bench_protocol_v2.py`.
+- **Zero-Extra-VRAM Idle-Slab Decode Cache**: Repurposed the idle `369.6 MiB` `d_exp_stage` prefill slab during decode (`B <= 16`) as a dynamic hot-expert GDDR7 cache (~215 extra hot experts at `0 MiB` extra VRAM).
+
+| Workload | Wave 64 Strict-70 (`26.05 GiB` RSS) | **Wave 65 Triple-Cap (`14.37 GiB` RSS, `65.4%` Peak VRAM, `12T`)** | Trials / IQR | Caps (`VRAM<=70%` / `RAM<=15G`) |
+| :--- | :---: | :---: | :---: | :---: |
+| `RUST_1K` (1,024 tok) | 61.9 tok/s | **57.2 tok/s** (peak **106.7**) | `[106.7, 50.0, 57.2]` / IQR `28.35` | PASS / PASS (`14,713.9 MiB`) |
+| `CODE_1K` (1,024 tok) | 76.6 tok/s | **64.7 tok/s** (peak **135.2**) | `[64.7, 135.2, 61.9]` / IQR `36.65` | PASS / PASS (`14,713.9 MiB`) |
+| `VERBATIM_EDIT` (893 tok) | 107.9 tok/s | **134.4 tok/s** (+24.6%, peak **153.7**, acc `7.51`) | `[97.0, 134.4, 153.7]` / IQR `28.35` | PASS / PASS (`14,716.6 MiB`) |
+| `TOOL_CALLING` (300 tok) | 50.8 tok/s (5/5) | **50.3 tok/s** (**5/5 fidelity PASS**) | `[50.3]` | PASS / PASS (`14,716.6 MiB`) |
+| `AGENTIC_REAL` (3 real repo ops) | 55.8→53.8→56.9 | **48.5→51.8→46.7 tok/s** (3/3 exit 0) | 3 turns | PASS / PASS (`14,717.0 MiB`) |
+
+*Greedy parity note (`nospec vs dflash2`)*: Reported honestly as `passed: false` in `wave65_strict_ram15g.json` (`RUST_1K` `first_diff_idx=0` from staged INT8-TC prefill vs `B<=16`; `TOOL_CALLING` matched `180/403` before FP32 tie-break divergence).

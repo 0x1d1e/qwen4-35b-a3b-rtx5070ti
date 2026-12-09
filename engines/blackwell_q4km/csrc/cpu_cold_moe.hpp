@@ -158,7 +158,10 @@ public:
     int n_groups = 0;
     size_t gu_row_bytes = 0, up_off = 0, dn_row_bytes = 0, dn_off = 0;
     float* h_cold_packed = nullptr;
-    int mode = 0; // 0 = fused per-group (n_groups >= n_threads), 1 = row-parallel phase 1 (GU+Q8), 2 = row-parallel phase 2 (DN)
+    int mode = 0;
+    void (*custom_fn)(int, void*) = nullptr;
+    void* custom_ctx = nullptr;
+    int n_custom_items = 0; // 0 = fused per-group (n_groups >= n_threads), 1 = row-parallel phase 1 (GU+Q8), 2 = row-parallel phase 2 (DN)
 
     alignas(64) int8_t  x_qs[16][64 * 32];
     alignas(64) float   x_d[16][64];
@@ -290,6 +293,12 @@ public:
                     }
                 }
             }
+        } else if (mode == 3) {
+            while (true) {
+                int it = next_item.fetch_add(1, std::memory_order_relaxed);
+                if (it >= n_custom_items) break;
+                custom_fn(it, custom_ctx);
+            }
         } else if (mode == 1) {
             // Row-parallel Gate+Up+SiLU (for small n_groups < n_threads)
             const int total_gu = n_groups * 512;
@@ -412,6 +421,20 @@ static inline void cpu_eval_cold_q4k_layer(
         }
         pool.dispatch(2);
     }
+}
+
+static inline void cpu_parallel_for(int n_items, int n_threads, void (*fn)(int, void*), void* ctx) {
+    if (n_items <= 0) return;
+    if (n_items == 1 || n_threads <= 1) {
+        for (int i = 0; i < n_items; ++i) fn(i, ctx);
+        return;
+    }
+    auto& pool = get_cold_pool();
+    pool.init(n_threads);
+    pool.custom_fn = fn;
+    pool.custom_ctx = ctx;
+    pool.n_custom_items = n_items;
+    pool.dispatch(3);
 }
 
 } // namespace q4iq

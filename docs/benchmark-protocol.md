@@ -4,6 +4,7 @@
 
 - **Model**: `Qwen4-35B-A3B-Cyber-Q4_K_M.gguf` (`cyber_q4km.q4iq` + PLE GGUF).
 - **Context / Max Gen**: `131,072` tokens / `16,384` tokens.
+- **Hard Caps**: `<= 12` CPU cores (`BW_CPU_THREADS <= 12`), `<= 70%` continuous 50 ms global peak VRAM (`<= 11,412 MiB`, default `BW_VRAM_CAP_MB=9200`), `<= 70%` GPU usage, and `<= 15 GiB` (`<= 15,360 MiB`) host RAM (`BW_RAM_CAP_MB=15360`, verified via `cap_ram_15g_pass`).
 - **CPU Core Cap**: `BW_CPU_THREADS <= 12` (hard-enforced by `scripts/bench_protocol_v2.py`).
 - **Peak VRAM Cap**: `<= 70%` of `16,303 MiB` (`<= 11,412 MiB`), measured via **continuous 50 ms background `nvidia-smi` polling** during generation (`vram_peak_mib`, `vram_peak_pct`), never post-generation snapshots alone.
 - **Usage Telemetry**: Continuous peak & mean GPU utilization (`gpu_util_peak_pct`, `gpu_util_mean_pct`), memory utilization, power, temperature, RSS, and post-load storage read delta (`storage_read_delta_bytes == 0` required).

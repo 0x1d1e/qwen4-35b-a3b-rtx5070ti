@@ -349,6 +349,7 @@ def run_agentic_real_bw(proc, tok, mode: str, mon: GpuMonitor):
         "turns": turn_res,
         "real_repo_ops": ops_log,
         "rss_mib": rss1,
+        "cap_ram_15g_pass": (rss1 <= 15360.0),
         "storage_read_delta_bytes": rd1 - rd0,
         **gpu,
     }
@@ -437,6 +438,7 @@ def run_occupied_sweep(proc, tok, mode: str, mon: GpuMonitor, out_path: str, res
             "needle_code": needle,
             "needle_pass": needle_pass,
             "rss_mib": rss1,
+        "cap_ram_15g_pass": (rss1 <= 15360.0),
             "storage_read_delta_bytes": rd1 - rd0,
             **gpu,
         }
@@ -471,6 +473,7 @@ def run_llama_backend(args, tok, mon: GpuMonitor, wanted: set):
         "backend": "llama-server-sm120",
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
         "cpu_threads": args.cpu_threads,
+            "ram_cap_mb": args.ram_cap_mb,
         "llama_cpu_moe": args.llama_cpu_moe,
         "llama_ctx": args.llama_ctx,
         "workloads": {},
@@ -548,7 +551,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--backend", choices=["blackwell", "llama"], default="blackwell")
     ap.add_argument("--mode", default="dflash2")
-    ap.add_argument("--vram-cap-mb", type=int, default=10800, help="VRAM cap in MiB (default 10800 <= 70%)")
+    ap.add_argument("--vram-cap-mb", type=int, default=9200, help="VRAM cap in MiB (default 9200 <= 70% global peak)")
+    ap.add_argument("--ram-cap-mb", type=int, default=15360, help="Hard host RAM cap in MiB (<= 15360 / 15 GiB)")
     ap.add_argument("--cpu-threads", type=int, default=12, help="Max CPU threads (strict cap <= 12)")
     ap.add_argument("--trials", type=int, default=3)
     ap.add_argument("--select", default="all", help="Comma-separated workload names, 'none', or 'all'")
@@ -563,6 +567,8 @@ def main():
 
     if args.cpu_threads > 12:
         raise SystemExit(f"ERROR: --cpu-threads={args.cpu_threads} violates strict <=12 CPU core limit.")
+    if args.ram_cap_mb > 15360:
+        raise SystemExit(f"ERROR: --ram-cap-mb={args.ram_cap_mb} violates strict <=15360 MiB (15 GiB) host RAM limit.")
 
     tok = Tokenizer.from_file(TOKENIZER_PATH)
     mon = GpuMonitor(interval_s=0.05)
@@ -583,6 +589,7 @@ def main():
         if args.vram_cap_mb > 0:
             env["BW_VRAM_CAP_MB"] = str(args.vram_cap_mb)
         env["BW_CPU_THREADS"] = str(args.cpu_threads)
+        env["BW_RAM_CAP_MB"] = str(args.ram_cap_mb)
         env["BW_GPU_COLD_PCT"] = env.get("BW_GPU_COLD_PCT", "0")
         env["LD_LIBRARY_PATH"] = f"/usr/local/cuda/lib64:/usr/lib/wsl/lib:{env.get('LD_LIBRARY_PATH', '')}"
         cmd = [
@@ -610,6 +617,7 @@ def main():
             "mode": args.mode,
             "vram_cap_mb": args.vram_cap_mb,
             "cpu_threads": args.cpu_threads,
+            "ram_cap_mb": args.ram_cap_mb,
             "gpu_cold_pct": int(env["BW_GPU_COLD_PCT"]),
             "frozen_ctx": 131072,
             "frozen_max_gen": 16384,
@@ -655,6 +663,7 @@ def main():
                     "pf_tps_median": round(statistics.median(pfs), 1),
                     "avg_accept_median": round(statistics.median(accs), 2),
                     "rss_mib": rss1,
+        "cap_ram_15g_pass": (rss1 <= 15360.0),
                     "storage_read_delta_bytes": rd1 - rd0,
                     "fidelity_gate": gate,
                     **gpu,

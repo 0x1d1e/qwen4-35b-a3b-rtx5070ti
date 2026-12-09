@@ -11,8 +11,9 @@ This repository targets a single pinned quantization and a single specialized ru
 
 - **Context / Max Generation**: `131,072` tokens / `16,384` tokens.
 - **CPU Threads**: `BW_CPU_THREADS <= 12` (enforced by default in `scripts/common.sh`, `scripts/launch.sh`, and `scripts/bench_protocol_v2.py`).
-- **Peak VRAM**: `<= 70%` of `16,303 MiB` (`<= 11,412 MiB`, default `BW_VRAM_CAP_MB=10800`, verified via continuous 50 ms `nvidia-smi` polling during generation).
+- **Peak VRAM**: `<= 70%` of `16,303 MiB` (`<= 11,412 MiB` global, default `BW_VRAM_CAP_MB=9200`, verified via continuous 50 ms `nvidia-smi` polling during generation).
 - **GPU Utilization / Usage**: `<= 70%` target operational envelope.
+- **Host RAM (Hard Limit)**: `<= 15 GiB` (`<= 15,360 MiB`, default `BW_RAM_CAP_MB=15360`, hard-clamped in engine, `scripts/launch.sh`, and `scripts/bench_protocol_v2.py`; actual Wave 65 RSS `14.37 GiB`).
 
 ## Required Local Weights
 
@@ -37,13 +38,13 @@ make
 Single-user persistent mode (`--serve-stdin`, `<= 70%` VRAM, `<= 12` CPU cores):
 
 ```bash
-PORT=8080 BW_VRAM_CAP_MB=10800 BW_CPU_THREADS=12 bash scripts/launch.sh
+PORT=8080 BW_VRAM_CAP_MB=9200 BW_CPU_THREADS=12 BW_RAM_CAP_MB=15360 bash scripts/launch.sh
 ```
 
 Concurrent multi-user batching (`--serve-batch --max-slots 10`):
 
 ```bash
-PORT=8080 MAX_SLOTS=10 BW_VRAM_CAP_MB=10800 BW_CPU_THREADS=12 bash scripts/launch.sh
+PORT=8080 MAX_SLOTS=10 BW_VRAM_CAP_MB=9200 BW_CPU_THREADS=12 BW_RAM_CAP_MB=15360 bash scripts/launch.sh
 ```
 
 ## Run Benchmark Protocol v2.1
@@ -54,7 +55,8 @@ Full Protocol v2.1 suite + greedy parity + capped `8K–124K` and `112K→16K` o
 /opt/miniforge/envs/ocr/bin/python3.12 scripts/bench_protocol_v2.py \
   --backend blackwell \
   --mode dflash2 \
-  --vram-cap-mb 10800 \
+  --vram-cap-mb 9200 \
+  --ram-cap-mb 15360 \
   --cpu-threads 12 \
   --trials 3 \
   --occupied-sweep \
