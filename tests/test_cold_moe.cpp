@@ -54,6 +54,24 @@ int main() {
         }
     }
 
+    // 1b. Bit-exact parity of cpu_dot_q4k_4rows_fixed<1> and <2> vs cpu_dot_q4k_2rows_fast
+    {
+        float o4_1[4][1];
+        cpu_dot_q4k_4rows_fixed<1>(w0.data(), w1.data(), w0.data(), w1.data(), xqs, xds, xss, NB, o4_1);
+        assert(std::memcmp(&o4_1[0][0], &ref0[0], sizeof(float)) == 0);
+        assert(std::memcmp(&o4_1[1][0], &ref1[0], sizeof(float)) == 0);
+        assert(std::memcmp(&o4_1[2][0], &ref0[0], sizeof(float)) == 0);
+        assert(std::memcmp(&o4_1[3][0], &ref1[0], sizeof(float)) == 0);
+        float o4_2[4][2];
+        cpu_dot_q4k_4rows_fixed<2>(w0.data(), w1.data(), w0.data(), w1.data(), xqs, xds, xss, NB, o4_2);
+        for (int t = 0; t < 2; ++t) {
+            assert(std::memcmp(&o4_2[0][t], &ref0[t], sizeof(float)) == 0);
+            assert(std::memcmp(&o4_2[1][t], &ref1[t], sizeof(float)) == 0);
+            assert(std::memcmp(&o4_2[2][t], &ref0[t], sizeof(float)) == 0);
+            assert(std::memcmp(&o4_2[3][t], &ref1[t], sizeof(float)) == 0);
+        }
+    }
+
     // 2. Concurrent zero-barrier mode==1 stress test vs 1-thread reference
     const size_t gu_row_bytes = 8 * sizeof(CpuBlockQ4K);
     const size_t up_off = 512 * gu_row_bytes;

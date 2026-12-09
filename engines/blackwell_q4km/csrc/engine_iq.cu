@@ -31,6 +31,7 @@
 #include <iostream>
 #include <sstream>
 #include <thread>
+#include <future>
 #include <mutex>
 #include <deque>
 #include <atomic>
@@ -1839,8 +1840,11 @@ struct Qwen4IQEngine {
     }
 
     // Wave 65B: 12-thread parallel per-head on-demand PLE IQ4_NL lookup (lock-free 16-bank 20 MiB hot-row cache, NVMe QD=12!)
-    void cpu_ple_lookup_to_device(int B, bool is_multi_slot) {
-        CUDA_CHECK(cudaMemcpyAsync(h_ple_tok_tmp, d_tok_ids, (size_t)B * sizeof(int64_t), cudaMemcpyDeviceToHost, stream));
+    // Wave 105: Split PLE staging (before Layer 0, reusing embed sync) from host NVMe lookup + H2D commit!
+    void cpu_ple_stage_inputs(int B, bool is_multi_slot, bool tok_already_staged) {
+        if (!tok_already_staged) {
+            CUDA_CHECK(cudaMemcpyAsync(h_ple_tok_tmp, d_tok_ids, (size_t)B * sizeof(int64_t), cudaMemcpyDeviceToHost, stream));
+        }
         if (is_multi_slot) {
             CUDA_CHECK(cudaMemcpyAsync(h_ple_slots_tmp, d_batch_slots, (size_t)B * sizeof(int), cudaMemcpyDeviceToHost, stream));
             CUDA_CHECK(cudaMemcpyAsync(h_ple_prev_tmp, d_ple_prev_all, (size_t)max_slots * 2 * sizeof(int64_t), cudaMemcpyDeviceToHost, stream));
@@ -1848,6 +1852,9 @@ struct Qwen4IQEngine {
             CUDA_CHECK(cudaMemcpyAsync(h_ple_prev_tmp, d_ple_prev, 2 * sizeof(int64_t), cudaMemcpyDeviceToHost, stream));
         }
         CUDA_CHECK(cudaStreamSynchronize(stream));
+    }
+
+    void cpu_ple_compute_host(int B, bool is_multi_slot) {
 
         using SelfT = std::remove_pointer_t<decltype(this)>;
         struct PleJobCtx {
@@ -1923,6 +1930,9 @@ struct Qwen4IQEngine {
                 posix_fadvise(ple_fd, (off_t)ple_file_off, (off_t)ple_file_bytes, POSIX_FADV_DONTNEED);
             }
         }
+    }
+
+    void cpu_ple_commit_h2d(int B) {
         CUDA_CHECK(cudaMemcpyAsync(d_ple_emb, h_ple_emb_tmp, (size_t)B * PLE_IN_DIM * sizeof(__nv_bfloat16), cudaMemcpyHostToDevice, stream));
     }
 
@@ -2566,10 +2576,22 @@ struct Qwen4IQEngine {
         double pt0 = pt_step0;
 
         // 1. Embed + widen to 4 streams [B, 8192]
+        bool ple_staged_pre_l0 = false;
+        std::future<void> ple_async_fut;
         if (embed_on_demand) {
             if (!in_graph_capture) cpu_embed_widen_to_device(B);
         } else {
             k_embed_widen_iq<<<B, 256, 0, stream>>>(d_tok_ids, d_embed, d_hyper);
+        }
+        // Wave 105: Stage PLE inputs before Layer 0 (zero Layer-0 drain!); on prefill (B>16) overlap NVMe PLE with Layer 0 GPU!
+        if (ple_on_demand && !in_graph_capture) {
+            cpu_ple_stage_inputs(B, is_multi_slot, embed_on_demand);
+            ple_staged_pre_l0 = true;
+            if (B > 16) {
+                ple_async_fut = std::async(std::launch::async, [this, B, is_multi_slot]() {
+                    this->cpu_ple_compute_host(B, is_multi_slot);
+                });
+            }
         }
         // Initial grouped RMSNorm for Layer 0 attn HC
         k_grouped_rmsnorm_2048_iq<<<dim3(B, 4), 256, 0, stream>>>(d_hyper, layers[0].ahc_norm, d_normed, need_dense_q8 ? d_q8_8192 : nullptr);
@@ -2606,7 +2628,15 @@ struct Qwen4IQEngine {
             // Layer 1 PLE (BEFORE layer 1's attn_hyper_connection!)
             if (l == 1) {
                 if (ple_on_demand) {
-                    if (!in_graph_capture) cpu_ple_lookup_to_device(B, is_multi_slot);
+                    if (!in_graph_capture) {
+                        if (ple_async_fut.valid()) {
+                            ple_async_fut.get();
+                        } else {
+                            if (!ple_staged_pre_l0) cpu_ple_stage_inputs(B, is_multi_slot, false);
+                            cpu_ple_compute_host(B, is_multi_slot);
+                        }
+                        cpu_ple_commit_h2d(B);
+                    }
                 } else if (is_multi_slot) {
                     k_ple_iq4_nl_lookup_batch<<<dim3(B, 16), 128, 0, stream>>>(
                         d_tok_ids, d_batch_slots, d_ple_prev_all, d_ple_mult, d_ple_offs, d_ple_vsz, d_ple_tbl, d_ple_emb);

@@ -274,26 +274,35 @@ static inline void cpu_dot_q4k_2rows_fast(
     }
 }
 
-// Wave 101: 4-Row Zero-Spill AVX-VNNI M==1 Microkernel (halves x-loads & loop overhead on Down proj!)
-static inline void cpu_dot_q4k_4rows_m1(
+// Wave 105: Canonical 4-Row Zero-Spill AVX-VNNI Microkernel (MT in {1, 2}; halves L1 x-loads & loop overhead on GU & DN!)
+template <int MT>
+static inline void cpu_dot_q4k_4rows_fixed(
     const CpuBlockQ4K* __restrict__ w0,
     const CpuBlockQ4K* __restrict__ w1,
     const CpuBlockQ4K* __restrict__ w2,
     const CpuBlockQ4K* __restrict__ w3,
-    const int8_t* __restrict__ xq,
-    const float*  __restrict__ xd,
-    const float*  __restrict__ xs,
+    const int8_t* const* __restrict__ xqs,
+    const float* const* __restrict__ xds,
+    const float* const* __restrict__ xss,
     int nb,
-    float out4[4]
+    float out[4][MT]
 ) {
     const __m256i lowMask = _mm256_set1_epi8(0x0F);
     const __m256i zero    = _mm256_setzero_si256();
 #if !defined(__AVXVNNI__)
     const __m256i ones16  = _mm256_set1_epi16(1);
 #endif
-    __m256 a0 = _mm256_setzero_ps(), a1 = _mm256_setzero_ps();
-    __m256 a2 = _mm256_setzero_ps(), a3 = _mm256_setzero_ps();
-    float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;
+    __m256 a0[MT], a1[MT], a2[MT], a3[MT];
+    float  s0[MT], s1[MT], s2[MT], s3[MT];
+    const int8_t* xqp[MT];
+    const float*  xdp[MT];
+    const float*  xsp[MT];
+    for (int t = 0; t < MT; ++t) {
+        a0[t] = _mm256_setzero_ps(); a1[t] = _mm256_setzero_ps();
+        a2[t] = _mm256_setzero_ps(); a3[t] = _mm256_setzero_ps();
+        s0[t] = 0.0f; s1[t] = 0.0f; s2[t] = 0.0f; s3[t] = 0.0f;
+        xqp[t] = xqs[t]; xdp[t] = xds[t]; xsp[t] = xss[t];
+    }
 
     for (int i = 0; i < nb; ++i) {
         const float d0 = cpu_fp16_to_f32(w0[i].d), dm0 = cpu_fp16_to_f32(w0[i].dmin);
@@ -303,81 +312,48 @@ static inline void cpu_dot_q4k_4rows_m1(
         for (int chunk = 0; chunk < 4; ++chunk) {
             const int b0 = i * 8 + chunk * 2;
             const int b1 = b0 + 1;
-            const __m256i xl = _mm256_loadu_si256((const __m256i*)(xq + b0 * 32));
-            const __m256i xh = _mm256_loadu_si256((const __m256i*)(xq + b1 * 32));
-            const float xd0 = xd[b0], xs0 = xs[b0], xd1 = xd[b1], xs1 = xs[b1];
-
-            uint8_t sc0, mn0, sc1, mn1;
-            // Row 0
-            cpu_get_scale_min_k4(chunk * 2, w0[i].scales, sc0, mn0);
-            cpu_get_scale_min_k4(chunk * 2 + 1, w0[i].scales, sc1, mn1);
-            {
-                const __m256i qw = _mm256_loadu_si256((const __m256i*)(w0[i].qs + chunk * 32));
+            __m256i xl[MT], xh[MT];
+            float xd0[MT], xs0[MT], xd1[MT], xs1[MT];
+            for (int t = 0; t < MT; ++t) {
+                xl[t] = _mm256_loadu_si256((const __m256i*)(xqp[t] + b0 * 32));
+                xh[t] = _mm256_loadu_si256((const __m256i*)(xqp[t] + b1 * 32));
+                xd0[t] = xdp[t][b0]; xs0[t] = xsp[t][b0];
+                xd1[t] = xdp[t][b1]; xs1[t] = xsp[t][b1];
+            }
+            auto accum_row = [&](const CpuBlockQ4K& wb, float d, float dm, __m256 acc[MT], float sub[MT]) {
+                uint8_t sc0, mn0, sc1, mn1;
+                cpu_get_scale_min_k4(chunk * 2,     wb.scales, sc0, mn0);
+                cpu_get_scale_min_k4(chunk * 2 + 1, wb.scales, sc1, mn1);
+                const float ds0 = d * sc0, mm0 = dm * mn0;
+                const float ds1 = d * sc1, mm1 = dm * mn1;
+                const __m256i qw = _mm256_loadu_si256((const __m256i*)(wb.qs + chunk * 32));
                 const __m256i ql = _mm256_and_si256(qw, lowMask);
                 const __m256i qh = _mm256_and_si256(_mm256_srli_epi16(qw, 4), lowMask);
+                for (int t = 0; t < MT; ++t) {
 #if defined(__AVXVNNI__)
-                a0 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_dpbusd_avx_epi32(zero, ql, xl)), _mm256_set1_ps(d0 * sc0 * xd0), a0);
-                a0 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_dpbusd_avx_epi32(zero, qh, xh)), _mm256_set1_ps(d0 * sc1 * xd1), a0);
+                    __m256i pl = _mm256_dpbusd_avx_epi32(zero, ql, xl[t]);
+                    __m256i ph = _mm256_dpbusd_avx_epi32(zero, qh, xh[t]);
 #else
-                a0 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_madd_epi16(_mm256_maddubs_epi16(ql, xl), ones16)), _mm256_set1_ps(d0 * sc0 * xd0), a0);
-                a0 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_madd_epi16(_mm256_maddubs_epi16(qh, xh), ones16)), _mm256_set1_ps(d0 * sc1 * xd1), a0);
+                    __m256i pl = _mm256_madd_epi16(_mm256_maddubs_epi16(ql, xl[t]), ones16);
+                    __m256i ph = _mm256_madd_epi16(_mm256_maddubs_epi16(qh, xh[t]), ones16);
 #endif
-                s0 += dm0 * mn0 * xs0 + dm0 * mn1 * xs1;
-            }
-            // Row 1
-            cpu_get_scale_min_k4(chunk * 2, w1[i].scales, sc0, mn0);
-            cpu_get_scale_min_k4(chunk * 2 + 1, w1[i].scales, sc1, mn1);
-            {
-                const __m256i qw = _mm256_loadu_si256((const __m256i*)(w1[i].qs + chunk * 32));
-                const __m256i ql = _mm256_and_si256(qw, lowMask);
-                const __m256i qh = _mm256_and_si256(_mm256_srli_epi16(qw, 4), lowMask);
-#if defined(__AVXVNNI__)
-                a1 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_dpbusd_avx_epi32(zero, ql, xl)), _mm256_set1_ps(d1 * sc0 * xd0), a1);
-                a1 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_dpbusd_avx_epi32(zero, qh, xh)), _mm256_set1_ps(d1 * sc1 * xd1), a1);
-#else
-                a1 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_madd_epi16(_mm256_maddubs_epi16(ql, xl), ones16)), _mm256_set1_ps(d1 * sc0 * xd0), a1);
-                a1 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_madd_epi16(_mm256_maddubs_epi16(qh, xh), ones16)), _mm256_set1_ps(d1 * sc1 * xd1), a1);
-#endif
-                s1 += dm1 * mn0 * xs0 + dm1 * mn1 * xs1;
-            }
-            // Row 2
-            cpu_get_scale_min_k4(chunk * 2, w2[i].scales, sc0, mn0);
-            cpu_get_scale_min_k4(chunk * 2 + 1, w2[i].scales, sc1, mn1);
-            {
-                const __m256i qw = _mm256_loadu_si256((const __m256i*)(w2[i].qs + chunk * 32));
-                const __m256i ql = _mm256_and_si256(qw, lowMask);
-                const __m256i qh = _mm256_and_si256(_mm256_srli_epi16(qw, 4), lowMask);
-#if defined(__AVXVNNI__)
-                a2 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_dpbusd_avx_epi32(zero, ql, xl)), _mm256_set1_ps(d2 * sc0 * xd0), a2);
-                a2 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_dpbusd_avx_epi32(zero, qh, xh)), _mm256_set1_ps(d2 * sc1 * xd1), a2);
-#else
-                a2 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_madd_epi16(_mm256_maddubs_epi16(ql, xl), ones16)), _mm256_set1_ps(d2 * sc0 * xd0), a2);
-                a2 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_madd_epi16(_mm256_maddubs_epi16(qh, xh), ones16)), _mm256_set1_ps(d2 * sc1 * xd1), a2);
-#endif
-                s2 += dm2 * mn0 * xs0 + dm2 * mn1 * xs1;
-            }
-            // Row 3
-            cpu_get_scale_min_k4(chunk * 2, w3[i].scales, sc0, mn0);
-            cpu_get_scale_min_k4(chunk * 2 + 1, w3[i].scales, sc1, mn1);
-            {
-                const __m256i qw = _mm256_loadu_si256((const __m256i*)(w3[i].qs + chunk * 32));
-                const __m256i ql = _mm256_and_si256(qw, lowMask);
-                const __m256i qh = _mm256_and_si256(_mm256_srli_epi16(qw, 4), lowMask);
-#if defined(__AVXVNNI__)
-                a3 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_dpbusd_avx_epi32(zero, ql, xl)), _mm256_set1_ps(d3 * sc0 * xd0), a3);
-                a3 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_dpbusd_avx_epi32(zero, qh, xh)), _mm256_set1_ps(d3 * sc1 * xd1), a3);
-#else
-                a3 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_madd_epi16(_mm256_maddubs_epi16(ql, xl), ones16)), _mm256_set1_ps(d3 * sc0 * xd0), a3);
-                a3 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_madd_epi16(_mm256_maddubs_epi16(qh, xh), ones16)), _mm256_set1_ps(d3 * sc1 * xd1), a3);
-#endif
-                s3 += dm3 * mn0 * xs0 + dm3 * mn1 * xs1;
-            }
+                    acc[t] = _mm256_fmadd_ps(_mm256_cvtepi32_ps(pl), _mm256_set1_ps(ds0 * xd0[t]), acc[t]);
+                    acc[t] = _mm256_fmadd_ps(_mm256_cvtepi32_ps(ph), _mm256_set1_ps(ds1 * xd1[t]), acc[t]);
+                    sub[t] += mm0 * xs0[t] + mm1 * xs1[t];
+                }
+            };
+            accum_row(w0[i], d0, dm0, a0, s0);
+            accum_row(w1[i], d1, dm1, a1, s1);
+            accum_row(w2[i], d2, dm2, a2, s2);
+            accum_row(w3[i], d3, dm3, a3, s3);
         }
     }
-    out4[0] = hsum_ps_avx(a0) - s0;
-    out4[1] = hsum_ps_avx(a1) - s1;
-    out4[2] = hsum_ps_avx(a2) - s2;
-    out4[3] = hsum_ps_avx(a3) - s3;
+    for (int t = 0; t < MT; ++t) {
+        out[0][t] = hsum_ps_avx(a0[t]) - s0[t];
+        out[1][t] = hsum_ps_avx(a1[t]) - s1[t];
+        out[2][t] = hsum_ps_avx(a2[t]) - s2[t];
+        out[3][t] = hsum_ps_avx(a3[t]) - s3[t];
+    }
 }
 
 struct ColdSlotJob {
@@ -658,9 +634,138 @@ public:
 
     ~ColdMoeWorkerPool() { stop(); }
 
+    // Wave 105: Canonical Gate+Up+SiLU range helper (shared by mode==0 and mode==1; 4-row MT in {1,2} + 2-row fallback)
+    inline void run_gu_range(
+        const ColdExpGroup& grp,
+        const int8_t* const* xqs, const float* const* xds, const float* const* xss,
+        int r0, int r_end,
+        float dst_gu[16][512]
+    ) const {
+        const int M = grp.count;
+        if (M == 1) {
+            for (int r = r0; r < r_end; r += 2) {
+                if (r + 2 < r_end) {
+                    _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + (size_t)(r + 2) * gu_row_bytes), _MM_HINT_T0);
+                    _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + up_off + (size_t)(r + 2) * gu_row_bytes), _MM_HINT_T0);
+                }
+                float d4[4][1];
+                cpu_dot_q4k_4rows_fixed<1>(
+                    reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + (size_t)(r + 0) * gu_row_bytes),
+                    reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + (size_t)(r + 1) * gu_row_bytes),
+                    reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + up_off + (size_t)(r + 0) * gu_row_bytes),
+                    reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + up_off + (size_t)(r + 1) * gu_row_bytes),
+                    xqs, xds, xss, 8, d4);
+                dst_gu[0][r + 0] = (d4[0][0] / (1.0f + expf(-d4[0][0]))) * d4[2][0];
+                dst_gu[0][r + 1] = (d4[1][0] / (1.0f + expf(-d4[1][0]))) * d4[3][0];
+            }
+        } else if (M == 2) {
+            for (int r = r0; r < r_end; r += 2) {
+                if (r + 2 < r_end) {
+                    _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + (size_t)(r + 2) * gu_row_bytes), _MM_HINT_T0);
+                    _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + up_off + (size_t)(r + 2) * gu_row_bytes), _MM_HINT_T0);
+                }
+                float d4[4][2];
+                cpu_dot_q4k_4rows_fixed<2>(
+                    reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + (size_t)(r + 0) * gu_row_bytes),
+                    reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + (size_t)(r + 1) * gu_row_bytes),
+                    reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + up_off + (size_t)(r + 0) * gu_row_bytes),
+                    reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + up_off + (size_t)(r + 1) * gu_row_bytes),
+                    xqs, xds, xss, 8, d4);
+                for (int t = 0; t < 2; ++t) {
+                    dst_gu[t][r + 0] = (d4[0][t] / (1.0f + expf(-d4[0][t]))) * d4[2][t];
+                    dst_gu[t][r + 1] = (d4[1][t] / (1.0f + expf(-d4[1][t]))) * d4[3][t];
+                }
+            }
+        } else {
+            for (int r = r0; r < r_end; ++r) {
+                if (r + 2 < r_end) {
+                    _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + (size_t)(r + 2) * gu_row_bytes), _MM_HINT_T0);
+                    _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + up_off + (size_t)(r + 2) * gu_row_bytes), _MM_HINT_T0);
+                }
+                float gv[16], uv[16];
+                cpu_dot_q4k_2rows_fast(
+                    reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + (size_t)r * gu_row_bytes),
+                    reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + up_off + (size_t)r * gu_row_bytes),
+                    xqs, xds, xss, M, 8, gv, uv);
+                for (int t = 0; t < M; ++t) {
+                    dst_gu[t][r] = (gv[t] / (1.0f + expf(-gv[t]))) * uv[t];
+                }
+            }
+        }
+    }
+
+    // Wave 105: Canonical Down-projection range helper (shared by mode==0 and mode==1; 4-row MT in {1,2} + 2-row fallback)
+    inline void run_dn_range(
+        const ColdExpGroup& grp,
+        const int8_t* const* iqs, const float* const* ids, const float* const* iss,
+        int r0, int r_end
+    ) const {
+        const int M = grp.count;
+        if (M == 1) {
+            const int pi = grp.jobs[0].packed_idx;
+            const float w = grp.jobs[0].weight;
+            float* dst_base = h_cold_packed + (size_t)pi * 2048;
+            for (int r = r0; r < r_end; r += 4) {
+                if (r + 4 < r_end) {
+                    _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + dn_off + (size_t)(r + 4) * dn_row_bytes), _MM_HINT_T0);
+                    _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + dn_off + (size_t)(r + 6) * dn_row_bytes), _MM_HINT_T0);
+                }
+                float d4[4][1];
+                cpu_dot_q4k_4rows_fixed<1>(
+                    reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + dn_off + (size_t)(r + 0) * dn_row_bytes),
+                    reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + dn_off + (size_t)(r + 1) * dn_row_bytes),
+                    reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + dn_off + (size_t)(r + 2) * dn_row_bytes),
+                    reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + dn_off + (size_t)(r + 3) * dn_row_bytes),
+                    iqs, ids, iss, 2, d4);
+                dst_base[r + 0] = d4[0][0] * w; dst_base[r + 1] = d4[1][0] * w;
+                dst_base[r + 2] = d4[2][0] * w; dst_base[r + 3] = d4[3][0] * w;
+            }
+        } else if (M == 2) {
+            const int pi0 = grp.jobs[0].packed_idx, pi1 = grp.jobs[1].packed_idx;
+            const float w0 = grp.jobs[0].weight, w1 = grp.jobs[1].weight;
+            float* dst0 = h_cold_packed + (size_t)pi0 * 2048;
+            float* dst1 = h_cold_packed + (size_t)pi1 * 2048;
+            for (int r = r0; r < r_end; r += 4) {
+                if (r + 4 < r_end) {
+                    _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + dn_off + (size_t)(r + 4) * dn_row_bytes), _MM_HINT_T0);
+                    _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + dn_off + (size_t)(r + 6) * dn_row_bytes), _MM_HINT_T0);
+                }
+                float d4[4][2];
+                cpu_dot_q4k_4rows_fixed<2>(
+                    reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + dn_off + (size_t)(r + 0) * dn_row_bytes),
+                    reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + dn_off + (size_t)(r + 1) * dn_row_bytes),
+                    reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + dn_off + (size_t)(r + 2) * dn_row_bytes),
+                    reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + dn_off + (size_t)(r + 3) * dn_row_bytes),
+                    iqs, ids, iss, 2, d4);
+                dst0[r + 0] = d4[0][0] * w0; dst0[r + 1] = d4[1][0] * w0;
+                dst0[r + 2] = d4[2][0] * w0; dst0[r + 3] = d4[3][0] * w0;
+                dst1[r + 0] = d4[0][1] * w1; dst1[r + 1] = d4[1][1] * w1;
+                dst1[r + 2] = d4[2][1] * w1; dst1[r + 3] = d4[3][1] * w1;
+            }
+        } else {
+            for (int r = r0; r < r_end; r += 2) {
+                if (r + 4 < r_end) {
+                    _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + dn_off + (size_t)(r + 4) * dn_row_bytes), _MM_HINT_T0);
+                    _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + dn_off + (size_t)(r + 5) * dn_row_bytes), _MM_HINT_T0);
+                }
+                float d0[16], d1[16];
+                cpu_dot_q4k_2rows_fast(
+                    reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + dn_off + (size_t)(r + 0) * dn_row_bytes),
+                    reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + dn_off + (size_t)(r + 1) * dn_row_bytes),
+                    iqs, ids, iss, M, 2, d0, d1);
+                for (int t = 0; t < M; ++t) {
+                    int pi = grp.jobs[t].packed_idx;
+                    float w = grp.jobs[t].weight;
+                    float* dst = h_cold_packed + (size_t)pi * 2048 + r;
+                    dst[0] = d0[t] * w; dst[1] = d1[t] * w;
+                }
+            }
+        }
+    }
+
     void run_worker(int tid) {
+        (void)tid;
         if (mode == 0) {
-            // Fused per-group execution: ZERO intra-layer barriers, 100% L1-resident intermediate!
             alignas(64) float local_gu[16][512];
             alignas(64) int8_t local_iqs[16][512];
             alignas(64) float local_id[16][16];
@@ -677,40 +782,7 @@ public:
                     int tk = grp.jobs[t].tok;
                     xqs[t] = x_qs[tk]; xds[t] = x_d[tk]; xss[t] = x_s[tk];
                 }
-                // 1. Gate + Up + SiLU (Wave 67B: 2-row zero-spill fused Gate+Up per xqs load!)
-                if (M == 1) {
-                    for (int r = 0; r < 512; r += 2) {
-                        if (r + 2 < 512) {
-                            _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + (size_t)(r + 2) * gu_row_bytes), _MM_HINT_T0);
-                            _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + up_off + (size_t)(r + 2) * gu_row_bytes), _MM_HINT_T0);
-                        }
-                        float d4[4];
-                        cpu_dot_q4k_4rows_m1(
-                            reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + (size_t)(r + 0) * gu_row_bytes),
-                            reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + (size_t)(r + 1) * gu_row_bytes),
-                            reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + up_off + (size_t)(r + 0) * gu_row_bytes),
-                            reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + up_off + (size_t)(r + 1) * gu_row_bytes),
-                            xqs[0], xds[0], xss[0], 8, d4);
-                        local_gu[0][r + 0] = (d4[0] / (1.0f + expf(-d4[0]))) * d4[2];
-                        local_gu[0][r + 1] = (d4[1] / (1.0f + expf(-d4[1]))) * d4[3];
-                    }
-                } else {
-                    for (int r = 0; r < 512; ++r) {
-                        if (r + 1 < 512) {
-                            _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + (size_t)(r + 1) * gu_row_bytes), _MM_HINT_T0);
-                            _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + up_off + (size_t)(r + 1) * gu_row_bytes), _MM_HINT_T0);
-                        }
-                        float gv[16], uv[16];
-                        cpu_dot_q4k_2rows_fast(
-                            reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + (size_t)r * gu_row_bytes),
-                            reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + up_off + (size_t)r * gu_row_bytes),
-                            xqs, xds, xss, M, 8, gv, uv);
-                        for (int t = 0; t < M; ++t) {
-                            local_gu[t][r] = (gv[t] / (1.0f + expf(-gv[t]))) * uv[t];
-                        }
-                    }
-                }
-                // 2. Quantize in L1 cache
+                run_gu_range(grp, xqs, xds, xss, 0, 512, local_gu);
                 const int8_t* iqs[16];
                 const float*  ids[16];
                 const float*  iss[16];
@@ -718,24 +790,7 @@ public:
                     quantize_f32_512_to_q8(local_gu[t], local_iqs[t], local_id[t], local_is[t]);
                     iqs[t] = local_iqs[t]; ids[t] = local_id[t]; iss[t] = local_is[t];
                 }
-                // 3. Down projection directly into h_cold_packed (Wave 67B: 2-row zero-spill!)
-                for (int r = 0; r < 2048; r += 2) {
-                    if (r + 2 < 2048) {
-                        _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + dn_off + (size_t)(r + 2) * dn_row_bytes), _MM_HINT_T0);
-                        _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + dn_off + (size_t)(r + 3) * dn_row_bytes), _MM_HINT_T0);
-                    }
-                    float d0[16], d1[16];
-                    cpu_dot_q4k_2rows_fast(
-                        reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + dn_off + (size_t)(r + 0) * dn_row_bytes),
-                        reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + dn_off + (size_t)(r + 1) * dn_row_bytes),
-                        iqs, ids, iss, M, 2, d0, d1);
-                    for (int t = 0; t < M; ++t) {
-                        int pi = grp.jobs[t].packed_idx;
-                        float w = grp.jobs[t].weight;
-                        float* dst = h_cold_packed + (size_t)pi * 2048 + r;
-                        dst[0] = d0[t] * w; dst[1] = d1[t] * w;
-                    }
-                }
+                run_dn_range(grp, iqs, ids, iss, 0, 2048);
             }
         } else if (mode == 3) {
             while (true) {
@@ -744,8 +799,6 @@ public:
                 custom_fn(it, custom_ctx);
             }
         } else {
-            // Wave 100: Single-dispatch dynamic tile work-stealing for heterogeneous 8P+4E!
-            // Phase 1: 32-row GU tiles (16 tiles/group) + inline last-tile parallel quantize!
             const int total_gu_tiles = n_groups * 16;
             while (true) {
                 int tile = next_item.fetch_add(1, std::memory_order_relaxed);
@@ -761,38 +814,7 @@ public:
                     int tk = grp.jobs[t].tok;
                     xqs[t] = x_qs[tk]; xds[t] = x_d[tk]; xss[t] = x_s[tk];
                 }
-                if (M == 1) {
-                    for (int r = r0; r < r0 + 32; r += 2) {
-                        if (r + 2 < r0 + 32) {
-                            _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + (size_t)(r + 2) * gu_row_bytes), _MM_HINT_T0);
-                            _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + up_off + (size_t)(r + 2) * gu_row_bytes), _MM_HINT_T0);
-                        }
-                        float d4[4];
-                        cpu_dot_q4k_4rows_m1(
-                            reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + (size_t)(r + 0) * gu_row_bytes),
-                            reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + (size_t)(r + 1) * gu_row_bytes),
-                            reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + up_off + (size_t)(r + 0) * gu_row_bytes),
-                            reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + up_off + (size_t)(r + 1) * gu_row_bytes),
-                            xqs[0], xds[0], xss[0], 8, d4);
-                        gu_act[g][0][r + 0] = (d4[0] / (1.0f + expf(-d4[0]))) * d4[2];
-                        gu_act[g][0][r + 1] = (d4[1] / (1.0f + expf(-d4[1]))) * d4[3];
-                    }
-                } else {
-                    for (int r = r0; r < r0 + 32; ++r) {
-                        if (r + 2 < r0 + 32) {
-                            _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + (size_t)(r + 2) * gu_row_bytes), _MM_HINT_T0);
-                            _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + up_off + (size_t)(r + 2) * gu_row_bytes), _MM_HINT_T0);
-                        }
-                        float gv[16], uv[16];
-                        cpu_dot_q4k_2rows_fast(
-                            reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + (size_t)r * gu_row_bytes),
-                            reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + up_off + (size_t)r * gu_row_bytes),
-                            xqs, xds, xss, M, 8, gv, uv);
-                        for (int t = 0; t < M; ++t) {
-                            gu_act[g][t][r] = (gv[t] / (1.0f + expf(-gv[t]))) * uv[t];
-                        }
-                    }
-                }
+                run_gu_range(grp, xqs, xds, xss, r0, r0 + 32, gu_act[g]);
                 if (gu_rem[g].fetch_sub(1, std::memory_order_acq_rel) == 1) {
                     for (int t = 0; t < M; ++t) {
                         quantize_f32_512_to_q8(gu_act[g][t], inter_qs[g][t], inter_d[g][t], inter_s[g][t]);
@@ -801,7 +823,6 @@ public:
                     dn_ready_groups[slot].store(g, std::memory_order_release);
                 }
             }
-            // Wave 104: Zero-barrier pipelined Phase-2 work-stealing (P-cores start DN on ready groups while E-cores finish GU!)
             const int total_dn_tiles = n_groups * 16;
             while (true) {
                 int tile = next_item2.fetch_add(1, std::memory_order_relaxed);
@@ -820,44 +841,7 @@ public:
                 for (int t = 0; t < M; ++t) {
                     iqs[t] = inter_qs[g][t]; ids[t] = inter_d[g][t]; iss[t] = inter_s[g][t];
                 }
-                if (M == 1) {
-                    const int pi = grp.jobs[0].packed_idx;
-                    const float w = grp.jobs[0].weight;
-                    float* dst_base = h_cold_packed + (size_t)pi * 2048;
-                    for (int r = r0; r < r0 + 128; r += 4) {
-                        if (r + 4 < r0 + 128) {
-                            _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + dn_off + (size_t)(r + 4) * dn_row_bytes), _MM_HINT_T0);
-                            _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + dn_off + (size_t)(r + 6) * dn_row_bytes), _MM_HINT_T0);
-                        }
-                        float d4[4];
-                        cpu_dot_q4k_4rows_m1(
-                            reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + dn_off + (size_t)(r + 0) * dn_row_bytes),
-                            reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + dn_off + (size_t)(r + 1) * dn_row_bytes),
-                            reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + dn_off + (size_t)(r + 2) * dn_row_bytes),
-                            reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + dn_off + (size_t)(r + 3) * dn_row_bytes),
-                            iqs[0], ids[0], iss[0], 2, d4);
-                        dst_base[r + 0] = d4[0] * w; dst_base[r + 1] = d4[1] * w;
-                        dst_base[r + 2] = d4[2] * w; dst_base[r + 3] = d4[3] * w;
-                    }
-                } else {
-                    for (int r = r0; r < r0 + 128; r += 2) {
-                        if (r + 4 < r0 + 128) {
-                            _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + dn_off + (size_t)(r + 4) * dn_row_bytes), _MM_HINT_T0);
-                            _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + dn_off + (size_t)(r + 5) * dn_row_bytes), _MM_HINT_T0);
-                        }
-                        float d0[16], d1[16];
-                        cpu_dot_q4k_2rows_fast(
-                            reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + dn_off + (size_t)(r + 0) * dn_row_bytes),
-                            reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + dn_off + (size_t)(r + 1) * dn_row_bytes),
-                            iqs, ids, iss, M, 2, d0, d1);
-                        for (int t = 0; t < M; ++t) {
-                            int pi = grp.jobs[t].packed_idx;
-                            float w = grp.jobs[t].weight;
-                            float* dst = h_cold_packed + (size_t)pi * 2048 + r;
-                            dst[0] = d0[t] * w; dst[1] = d1[t] * w;
-                        }
-                    }
-                }
+                run_dn_range(grp, iqs, ids, iss, r0, r0 + 128);
             }
         }
     }
