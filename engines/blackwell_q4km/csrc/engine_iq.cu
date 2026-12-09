@@ -2253,7 +2253,7 @@ struct Qwen4IQEngine {
             if (lw.in_vram[e] || lw.is_nvme[e] || stage_slot_of[target_l * NUM_EXPERTS + e] >= 0) continue;
             if (lw.h_cold_host_ptrs[e] == nullptr) continue;
             uint32_t sc = lshort[e] * 2u + (lhist[e] >> 3);
-            if (sc < 8u) continue;
+            if (sc < 16u) continue;
             int min_i = 0;
             for (int k = 1; k < max_k; ++k) if (best_sc[k] < best_sc[min_i]) min_i = k;
             if (sc > best_sc[min_i]) { best_sc[min_i] = sc; best_e[min_i] = e; }
@@ -2779,7 +2779,7 @@ struct Qwen4IQEngine {
                     prof_cold_bytes_total += (uint64_t)n_cg * lw.blob_bytes;
                 }
                 if (l + 2 < NUM_LAYERS) {
-                    prefetch_layer_stage_async(l, l + 2, 2);
+                    prefetch_layer_stage_async(l, l + 2, 1);
                 }
                 if (n_cg > 0) {
                     cpu_eval_cold_q4k_layer(
