@@ -1122,20 +1122,25 @@ def main() -> None:
     ap.add_argument("--fp6", action="store_true", help="Use --fp6 (Zero-Loss default on Blackwell)")
     ap.add_argument("--fp4", action="store_true", help="Use --fp4 (Max Speed on Blackwell)")
     ap.add_argument("--max-seq", type=int, default=None, help="Context window limit (e.g. 65536, 262144)")
-    ap.add_argument("--kv", choices=["bf16", "fp8", "int8", "int4"], default=None, help="KV cache precision")
-    ap.add_argument("--expert-profile", default=None, help="Optional 12 GB expert profile (.bin)")
-    ap.add_argument("--mode", choices=["hybrid", "hybrid-copy", "dflash2", "nospec"], default="hybrid", help="Decode mode (default: hybrid)")
+    ap.add_argument("--engine", default=None, help="Path to blackwell_q4km engine binary")
+    ap.add_argument("--model", default=None, help="Path to packed .q4iq model file")
+    ap.add_argument("--ple-gguf", dest="ple_gguf", default=None, help="Path to source GGUF for PLE weights")
+    ap.add_argument("--dflash", default=None, help="Path to packed DFlash2 drafter .q4iq file")
+    ap.add_argument("--kv", "--kv-mode", dest="kv", choices=["bf16", "fp8", "int8", "int4"], default="int4", help="KV cache precision (default: int4)")
+    ap.add_argument("--expert-profile", default=None, help="Optional expert residency profile (.bin)")
+    ap.add_argument("--mode", choices=["hybrid", "hybrid-copy", "dflash2", "nospec"], default="dflash2", help="Decode mode (default: dflash2)")
+    ap.add_argument("--max-slots", type=int, default=1, help="Concurrent slots (>1 enables --serve-batch)")
     ap.add_argument("--reasoning-effort", choices=["xhigh", "high", "low", "off"], default="high", help="Default Qwen4 reasoning effort")
-    ap.add_argument("--max-tokens", type=int, default=4096, help="Default max_tokens when omitted by client")
+    ap.add_argument("--max-tokens", type=int, default=16384, help="Default max_tokens when omitted by client")
     ap.add_argument("--model-id", default=DEFAULT_MODEL_ID, help="Served OpenAI model ID")
     ap.add_argument("--open", action="store_true", help="Open local browser chat UI automatically")
-    ap.add_argument("--engine-cmd", default=None, help="Advanced: override exact engine command (must support --serve-stdin protocol)")
+    ap.add_argument("--engine-cmd", default=None, help="Advanced: override exact engine command (must support --serve-stdin or --serve-batch)")
     args = ap.parse_args()
 
     models_dir = Path(args.models_dir)
     tok_dir = Path(args.tokenizer) if args.tokenizer else (models_dir / "tokenizer-compat")
     if not tok_dir.exists():
-        sys.exit(f"ERROR: Tokenizer directory not found: {tok_dir}. Run `bash deploy.sh` first.")
+        sys.exit(f"ERROR: Tokenizer directory not found: {tok_dir}. Check TOKENIZER_DIR in scripts/common.sh.")
 
     print(f"[serve] Loading tokenizer from {tok_dir}...", flush=True)
     tokenizer = load_qwen4_tokenizer(tok_dir)
@@ -1143,6 +1148,24 @@ def main() -> None:
     if args.engine_cmd:
         cmd = shlex.split(args.engine_cmd)
         backend_desc = f"custom ({cmd[0]})"
+    elif args.engine and args.model:
+        cmd = [args.engine, "--model", args.model]
+        if args.ple_gguf:
+            cmd += ["--ple-gguf", args.ple_gguf]
+        if args.dflash:
+            cmd += ["--dflash", args.dflash]
+        if args.expert_profile:
+            cmd += ["--expert-profile", args.expert_profile]
+        if args.max_seq:
+            cmd += ["--max-seq", str(args.max_seq)]
+        if args.kv:
+            cmd += ["--kv", args.kv]
+        if args.max_slots and args.max_slots > 1:
+            cmd += ["--serve-batch", "--max-slots", str(args.max_slots)]
+            backend_desc = f"blackwell_q4km (batch x{args.max_slots}, kv={args.kv})"
+        else:
+            cmd += ["--serve-stdin"]
+            backend_desc = f"blackwell_q4km (kv={args.kv})"
     else:
         prec_flag = "--fp4" if args.fp4 else "--fp6"
         cmd, backend_desc = build_default_engine_cmd(

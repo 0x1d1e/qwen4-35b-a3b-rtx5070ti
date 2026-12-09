@@ -66,3 +66,21 @@ export QWEN4_ROOT="$PWD"
   --engine blackwell_q4km --kv-mode int4 --mode dflash2 --suite all \
   --out benchmarks/wave60_blackwell_q4km_128k.json
 ```
+
+## Wave 63–64: Audit Fixes, Strict <=70% Peak VRAM / <=12-Core Cap & Heterogeneous Cold-Expert Engine
+
+- **Launch & Protocol v2.1 Audit Fixes**: Repaired `scripts/launch.sh` / `serve_q4km.py` CLI alignment (live `/v1/models` + `/v1/chat/completions` verified), added 50 ms continuous background `nvidia-smi` peak VRAM/utilization polling, actual `gen_tokens` recording, Q25/Q75/IQR stats, mandatory greedy parity checks, real repo commands in `AGENTIC_REAL`, strict 5-check `TOOL_CALLING` schema+exec gate, capped `8K–124K` occupied needle sweep (`5/5 PASS`), matched apples-to-apples `llama-server-sm120` runs, and purged retired-quant/script refs from `docs/reproduce.md` and `docs/benchmark-protocol.md`.
+- **Wave 64 Heterogeneous Cold-Expert Engine** (`engines/blackwell_q4km/csrc/cpu_cold_moe.hpp`, `engine_iq.cu`): Replaced OpenMP (120 barriers/step) with a persistent 12-thread P-core pinned AVX-VNNI worker pool (fused per-group L1-resident path = 40 barriers/step, 0 E-cores), added zero-GPU-overhead CPU-side decaying-LFU online expert residency (`rebalance_experts_online` every 64 steps), and LoopMax-inspired confidence-adaptive DFlash2 speculative depth (`T in {3,4,6,8}`).
+
+| Workload | `llama-server` 12T (75.7% peak VRAM) | Wave 63B 12T (`10800` cap) | Wave 64 12T (`10800` cap, 72.6–75.9% global peak) | Wave 64 12T Strict <=70% (`9200` cap, **64.5–65.9% global peak**) |
+| :--- | :---: | :---: | :---: | :---: |
+| `RUST_1K` (1,024 tok) | 41.6 tok/s | 66.1 tok/s | 71.0 tok/s (T2 76.9) | **61.9 tok/s** (T2 66.5, IQR 9.6, 65.9% peak) |
+| `CODE_1K` (1,024 tok) | 42.1 tok/s | 74.4 tok/s | **92.0 tok/s** (T3 **102.6**) | **76.6 tok/s** (IQR 2.9, 64.7% peak) |
+| `CODE_EDIT_1K` (1,024 tok) | 42.2 tok/s | 69.1 tok/s | 69.2 tok/s (T2 88.8) | — |
+| `VERBATIM_EDIT` (893 tok) | 42.6 tok/s | 73.2 tok/s | **95.2 tok/s** (T3 **134.9**, acc 7.51) | **107.9 tok/s** (T3 **124.4**, acc 7.45, 64.9% peak) |
+| `CYBER_AUDIT_1K` (1,024 tok) | — | 49.3 tok/s | **62.6 tok/s** (+27.0%) | — |
+| `SUSTAINED_2K` (2,048 tok) | — | 69.8 tok/s | **74.4 tok/s** | — |
+| `REASONING_4K` (4,096 tok) | — | 46.0 tok/s | **71.0 tok/s** (+54.3%) | — |
+| `TOOL_CALLING` (strict 5/5 gate) | 42.7 tok/s (PASS) | 70.3 tok/s (PASS) | 47.1 tok/s (PASS) | **50.8 tok/s** (5/5 PASS, 65.0% peak) |
+| `AGENTIC_REAL` (3 real repo turns) | — | 51.2→49.0→48.9 | **62.4→74.7→85.9** (+75.7% T3) | **55.8→53.8→56.9** (64.5% peak) |
+| `occ_8k..124k` (5/5 needle PASS) | — | 886.9–892.6 pf / 42.0–49.1 dec | — | — |

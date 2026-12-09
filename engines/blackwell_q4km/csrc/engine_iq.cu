@@ -294,6 +294,8 @@ struct Qwen4IQEngine {
     bool use_async_pf_stage      = true;
     bool use_dynamic_residency   = true;
     bool use_cpu_cold_moe        = true;
+    bool use_adaptive_spec       = true;
+    std::vector<uint32_t> h_exp_hist = std::vector<uint32_t>(NUM_LAYERS * NUM_EXPERTS, 0);
     int  cpu_cold_threads        = 24;
     int  gpu_cold_pct            = -1; // -1 = auto (35% when max_slots > 1, else 0%)
     int*         h_cold_topk_ids = nullptr; // [16 * 8]
@@ -676,7 +678,9 @@ struct Qwen4IQEngine {
         if (const char* e = std::getenv("BW_DYNAMIC_RESIDENCY")) use_dynamic_residency = (atoi(e) != 0);
         if (const char* e = std::getenv("BW_VERIFY_T")) { int v = atoi(e); if (v >= 2 && v <= 8) df_verify_T = v; }
         if (const char* e = std::getenv("BW_CPU_COLD_MOE")) use_cpu_cold_moe = (atoi(e) != 0);
-        if (const char* e = std::getenv("BW_CPU_THREADS")) { int v = atoi(e); if (v >= 1 && v <= 28) cpu_cold_threads = v; }
+        cpu_cold_threads = std::min(cpu_cold_threads, 12);
+        if (const char* e = std::getenv("BW_CPU_THREADS")) { int v = atoi(e); if (v >= 1 && v <= 12) cpu_cold_threads = v; else if (v > 12) cpu_cold_threads = 12; }
+        if (const char* e = std::getenv("BW_ADAPTIVE_SPEC")) use_adaptive_spec = (atoi(e) != 0);
         if (const char* e = std::getenv("BW_GPU_COLD_PCT")) { int v = atoi(e); if (v >= 0 && v <= 100) gpu_cold_pct = v; }
         if (gpu_cold_pct < 0) gpu_cold_pct = 0;
         CUDA_CHECK(cudaHostAlloc(&h_cold_topk_ids, 16 * 8 * sizeof(int), cudaHostAllocDefault));
@@ -1863,9 +1867,11 @@ struct Qwen4IQEngine {
                 int n_cg = 0, n_cold = 0;
                 int exp_map[NUM_EXPERTS];
                 memset(exp_map, -1, sizeof(exp_map));
+                uint32_t* lhist = h_exp_hist.data() + (size_t)l * NUM_EXPERTS;
                 for (int t = 0; t < B; ++t) {
                     for (int sl = 0; sl < 8; ++sl) {
                         int eid = h_cold_topk_ids[t * 8 + sl];
+                        if ((unsigned)eid < (unsigned)NUM_EXPERTS) lhist[eid]++;
                         if (lw.h_cold_host_ptrs[eid] != nullptr) {
                             int gi = exp_map[eid];
                             if (gi < 0) {
@@ -1931,8 +1937,78 @@ struct Qwen4IQEngine {
             capture_graphs();
         }
     }
+    // Wave 64: Windowed decaying-LFU online expert residency promotion (CPU-side hist, async H2D swap)
+    int rebalance_experts_online(int max_swaps_per_layer = 3) {
+        if (!use_dynamic_residency || vram_experts >= total_experts || vram_experts == 0) return 0;
+        int total_swaps = 0;
+        std::vector<uint8_t> tmp_buf;
+        bool synced = false;
+        for (int l = 0; l < NUM_LAYERS; ++l) {
+            auto& lw = layers[l];
+            std::vector<std::pair<uint32_t, int>> vram_list, host_list;
+            vram_list.reserve(NUM_EXPERTS);
+            host_list.reserve(NUM_EXPERTS);
+            for (int e = 0; e < NUM_EXPERTS; ++e) {
+                uint32_t c = h_exp_hist[l * NUM_EXPERTS + e];
+                if (lw.in_vram[e]) vram_list.push_back({c, e});
+                else if (c >= 6)   host_list.push_back({c, e});
+            }
+            if (vram_list.empty() || host_list.empty()) continue;
+            std::sort(vram_list.begin(), vram_list.end());
+            std::sort(host_list.begin(), host_list.end(), [](auto& a, auto& b){ return a.first > b.first; });
+            size_t bsz = lw.blob_bytes;
+            if (tmp_buf.size() < bsz) tmp_buf.resize(bsz);
+            int lim = std::min({max_swaps_per_layer, (int)vram_list.size(), (int)host_list.size()});
+            bool layer_dirty = false;
+            for (int k = 0; k < lim; ++k) {
+                uint32_t hc = host_list[k].first, vc = vram_list[k].first;
+                if (hc < 6 || hc < vc * 2 + 4) break;
+                if (!synced) { CUDA_CHECK(cudaStreamSynchronize(stream)); synced = true; }
+                int he = host_list[k].second, ve = vram_list[k].second;
+                uint8_t* vptr = const_cast<uint8_t*>(lw.h_ptrs[ve]);
+                size_t host_off = (size_t)(lw.h_ptrs[he] - d_exp_uva_dev);
+                uint8_t* hptr_host = h_exp_uva + host_off;
+                const uint8_t* staged_ptr = lw.h_ptrs_staged[he];
+                CUDA_CHECK(cudaMemcpyAsync(tmp_buf.data(), vptr, bsz, cudaMemcpyDeviceToHost, exp_copy_stream));
+                CUDA_CHECK(cudaStreamSynchronize(exp_copy_stream));
+                CUDA_CHECK(cudaMemcpyAsync(vptr, hptr_host, bsz, cudaMemcpyHostToDevice, exp_copy_stream));
+                CUDA_CHECK(cudaStreamSynchronize(exp_copy_stream));
+                memcpy(hptr_host, tmp_buf.data(), bsz);
+                lw.h_ptrs[he] = vptr;
+                lw.h_ptrs_staged[he] = vptr;
+                lw.h_ptrs[ve] = d_exp_uva_dev + host_off;
+                lw.h_ptrs_staged[ve] = staged_ptr;
+                lw.in_vram[he] = true;
+                lw.in_vram[ve] = false;
+                layer_dirty = true;
+                total_swaps++;
+            }
+            if (layer_dirty) {
+                CUDA_CHECK(cudaMemcpyAsync(lw.d_exp_ptrs, lw.h_ptrs.data(), NUM_EXPERTS * sizeof(uint8_t*), cudaMemcpyHostToDevice, stream));
+                CUDA_CHECK(cudaMemcpyAsync(lw.d_exp_ptrs_staged, lw.h_ptrs_staged.data(), NUM_EXPERTS * sizeof(uint8_t*), cudaMemcpyHostToDevice, stream));
+                if (lw.d_exp_ptrs_gpu_only) {
+                    std::array<const uint8_t*, NUM_EXPERTS> gpu_only{};
+                    for (int e = 0; e < NUM_EXPERTS; ++e) {
+                        if (lw.in_vram[e]) {
+                            gpu_only[e] = lw.h_ptrs[e];
+                            lw.h_cold_host_ptrs[e] = nullptr;
+                        } else {
+                            gpu_only[e] = nullptr;
+                            lw.h_cold_host_ptrs[e] = h_exp_uva + (size_t)(lw.h_ptrs[e] - d_exp_uva_dev);
+                        }
+                    }
+                    CUDA_CHECK(cudaMemcpyAsync(lw.d_exp_ptrs_gpu_only, gpu_only.data(), NUM_EXPERTS * sizeof(uint8_t*), cudaMemcpyHostToDevice, stream));
+                }
+            }
+        }
+        // Decay histogram by 2x so residency stays responsive to workload phase shifts
+        for (auto& c : h_exp_hist) c >>= 1;
+        return total_swaps;
+    }
+
     // Online LFU/LRU expert residency promotion: swap hot host experts into VRAM between requests!
     int rebalance_experts(int max_swaps_per_layer = 6) {
+        if (use_cpu_cold_moe && vram_experts < total_experts) return rebalance_experts_online(max_swaps_per_layer);
         if (!use_dynamic_residency || d_exp_hist == nullptr || vram_experts >= total_experts || vram_experts == 0) return 0;
         std::vector<uint32_t> cnts(NUM_LAYERS * NUM_EXPERTS, 0);
         CUDA_CHECK(cudaMemcpy(cnts.data(), d_exp_hist, cnts.size() * sizeof(uint32_t), cudaMemcpyDeviceToHost));
@@ -2341,6 +2417,8 @@ struct Qwen4IQEngine {
         double td0 = now_sec();
         int steps = 0, total_acc = 0;
         int pl_win = 8; // AIMD adaptive lookup window (8 -> 16 -> 32 -> 64 -> 128 on full accept!)
+        int cur_df_T = df_verify_T;
+        float ema_acc = (float)df_verify_T;
         int64_t* draft_blk  = h_io->draft_blk;
         int64_t* verify_ids = h_io->verify_ids;
 
@@ -2437,17 +2515,32 @@ struct Qwen4IQEngine {
                 h_io->in.df_ctx_len = df_ctx_len;
                 h_io->in.anchor = anchor;
                 CUDA_CHECK(cudaMemcpyAsync(d_step_in, &h_io->in, sizeof(StepIn), cudaMemcpyHostToDevice, stream));
+                int vt = (use_cpu_cold_moe && vram_experts < total_experts && use_adaptive_spec) ? cur_df_T : df_verify_T;
                 if (use_cpu_cold_moe && vram_experts < total_experts) {
                     CUDA_CHECK(cudaGraphLaunch(graph_df_draft, stream));
-                    CUDA_CHECK(cudaMemcpyAsync(d_tok_ids, d_df_block, df_verify_T * sizeof(int64_t), cudaMemcpyDeviceToDevice, stream));
-                    forward_target_body(df_verify_T, true, sparse, d_pos, 0, true);
-                    k_df_pack_step_res<<<1, 32, 0, stream>>>(d_out_ids, d_df_block, d_step_out, df_verify_T);
+                    CUDA_CHECK(cudaMemcpyAsync(d_tok_ids, d_df_block, vt * sizeof(int64_t), cudaMemcpyDeviceToDevice, stream));
+                    forward_target_body(vt, true, sparse, d_pos, 0, true);
+                    k_df_pack_step_res<<<1, 32, 0, stream>>>(d_out_ids, d_df_block, d_step_out, vt);
                 } else {
                     CUDA_CHECK(cudaGraphLaunch(sparse ? graph_df_verify_sparse : graph_df_verify_dense, stream));
                 }
                 CUDA_CHECK(cudaStreamSynchronize(stream));
                 n_acc = h_io->out.n_acc;
                 for (int k = 0; k < n_acc; ++k) verify_ids[k] = h_io->out.verify_ids[k];
+                if (use_cpu_cold_moe && vram_experts < total_experts && use_adaptive_spec) {
+                    ema_acc = 0.70f * ema_acc + 0.30f * (float)n_acc;
+                    if (n_acc == vt && vt < 8) {
+                        cur_df_T = (vt < 4) ? 4 : ((vt < 6) ? 6 : 8);
+                    } else if (ema_acc >= 4.8f) {
+                        cur_df_T = 8;
+                    } else if (ema_acc >= 3.2f) {
+                        cur_df_T = 6;
+                    } else if (ema_acc >= 2.2f) {
+                        cur_df_T = 4;
+                    } else {
+                        cur_df_T = 3;
+                    }
+                }
             } else {
                 break;
             }
@@ -2466,6 +2559,9 @@ struct Qwen4IQEngine {
             if (has_dflash) df_ctx_len = cur_pos;
             steps++;
             total_acc += n_acc;
+            if ((steps & 63) == 0 && use_dynamic_residency && use_cpu_cold_moe && vram_experts < total_experts) {
+                rebalance_experts_online(3);
+            }
 
             bool stopped = false;
             size_t prev_sz = out.size();

@@ -8,9 +8,14 @@ export DFLASH2_Q4IQ="$MODELS/DFlash2/dflash2_q4.q4iq"
 export TOKENIZER_DIR="$MODELS/DFlash2/tokenizer-compat"
 export BW_ENGINE="$QWEN4_ROOT/engines/blackwell_q4km/blackwell_q4km"
 export BW_SERVE="$QWEN4_ROOT/engines/blackwell_q4km/tools/serve_q4km.py"
-export BW_PROFILE="$QWEN4_ROOT/engines/blackwell_q4km/profiles/cyber_q4km_q4ep.bin"
+export BW_PROFILE="$QWEN4_ROOT/engines/blackwell_q4km/profiles/expert_profile_q4ep.bin"
+export LLAMA_SERVER="$QWEN4_ROOT/engines/baselines/llama-server-sm120/llama-server"
 export FROZEN_CTX=131072
 export FROZEN_MAX_GEN=16384
+# Strict operational caps: <=12 CPU cores, <=70% peak VRAM (11,412 MiB of 16,303 MiB)
+export BW_CPU_THREADS="${BW_CPU_THREADS:-12}"
+export BW_VRAM_CAP_MB="${BW_VRAM_CAP_MB:-9200}"
+export BW_GPU_COLD_PCT="${BW_GPU_COLD_PCT:-0}"
 export PATH="/usr/lib/wsl/lib:/usr/local/cuda/bin:${PATH}"
 export LD_LIBRARY_PATH="/usr/local/cuda/lib64:/usr/lib/wsl/lib:${LD_LIBRARY_PATH:-}"
 export PY_BIN="${QWEN4_PY:-/opt/miniforge/envs/ocr/bin/python3.12}"

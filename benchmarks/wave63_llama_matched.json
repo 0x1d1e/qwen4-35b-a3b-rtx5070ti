@@ -1,0 +1,168 @@
+{
+  "schema": "qwen4.protocol_v2.v2",
+  "backend": "llama-server-sm120",
+  "timestamp_utc": "2026-12-09T03:16:35.330057+00:00",
+  "cpu_threads": 12,
+  "llama_cpu_moe": 28,
+  "llama_ctx": 131072,
+  "workloads": {
+    "RUST_1K": {
+      "trials": 1,
+      "requested_max_new": 1024,
+      "gen_tokens_median": 1024,
+      "gen_tokens_trials": [
+        1024
+      ],
+      "dec_tps_median": 41.6,
+      "dec_tps_iqr": 0.0,
+      "dec_tps_q25": 41.64,
+      "dec_tps_q75": 41.64,
+      "dec_tps_trials": [
+        41.6
+      ],
+      "pf_tps_median": 23.1,
+      "fidelity_gate": null,
+      "vram_peak_mib": 12342,
+      "vram_peak_pct": 75.7,
+      "vram_post_mib": 12177,
+      "gpu_util_peak_pct": 35.0,
+      "gpu_util_mean_pct": 27.0,
+      "mem_util_peak_pct": 22.0,
+      "mem_util_mean_pct": 15.0,
+      "power_peak_w": 91.3,
+      "power_mean_w": 84.1,
+      "temp_peak_c": 44,
+      "samples": 292,
+      "cap_vram_70_pass": false
+    },
+    "CODE_1K": {
+      "trials": 1,
+      "requested_max_new": 1024,
+      "gen_tokens_median": 1024,
+      "gen_tokens_trials": [
+        1024
+      ],
+      "dec_tps_median": 42.1,
+      "dec_tps_iqr": 0.0,
+      "dec_tps_q25": 42.07,
+      "dec_tps_q75": 42.07,
+      "dec_tps_trials": [
+        42.1
+      ],
+      "pf_tps_median": 70.5,
+      "fidelity_gate": null,
+      "vram_peak_mib": 12350,
+      "vram_peak_pct": 75.8,
+      "vram_post_mib": 12017,
+      "gpu_util_peak_pct": 42.0,
+      "gpu_util_mean_pct": 29.5,
+      "mem_util_peak_pct": 18.0,
+      "mem_util_mean_pct": 16.2,
+      "power_peak_w": 92.6,
+      "power_mean_w": 89.5,
+      "temp_peak_c": 46,
+      "samples": 269,
+      "cap_vram_70_pass": false
+    },
+    "CODE_EDIT_1K": {
+      "trials": 1,
+      "requested_max_new": 1024,
+      "gen_tokens_median": 1024,
+      "gen_tokens_trials": [
+        1024
+      ],
+      "dec_tps_median": 42.2,
+      "dec_tps_iqr": 0.0,
+      "dec_tps_q25": 42.21,
+      "dec_tps_q75": 42.21,
+      "dec_tps_trials": [
+        42.2
+      ],
+      "pf_tps_median": 146.4,
+      "fidelity_gate": null,
+      "vram_peak_mib": 12339,
+      "vram_peak_pct": 75.7,
+      "vram_post_mib": 12279,
+      "gpu_util_peak_pct": 50.0,
+      "gpu_util_mean_pct": 30.0,
+      "mem_util_peak_pct": 18.0,
+      "mem_util_mean_pct": 16.2,
+      "power_peak_w": 93.1,
+      "power_mean_w": 90.5,
+      "temp_peak_c": 48,
+      "samples": 267,
+      "cap_vram_70_pass": false
+    },
+    "VERBATIM_EDIT": {
+      "trials": 1,
+      "requested_max_new": 1024,
+      "gen_tokens_median": 963,
+      "gen_tokens_trials": [
+        963
+      ],
+      "dec_tps_median": 42.6,
+      "dec_tps_iqr": 0.0,
+      "dec_tps_q25": 42.62,
+      "dec_tps_q75": 42.62,
+      "dec_tps_trials": [
+        42.6
+      ],
+      "pf_tps_median": 353.6,
+      "fidelity_gate": null,
+      "vram_peak_mib": 12376,
+      "vram_peak_pct": 75.9,
+      "vram_post_mib": 12228,
+      "gpu_util_peak_pct": 50.0,
+      "gpu_util_mean_pct": 31.3,
+      "mem_util_peak_pct": 19.0,
+      "mem_util_mean_pct": 15.5,
+      "power_peak_w": 95.0,
+      "power_mean_w": 90.4,
+      "temp_peak_c": 49,
+      "samples": 275,
+      "cap_vram_70_pass": false
+    },
+    "TOOL_CALLING": {
+      "trials": 1,
+      "requested_max_new": 512,
+      "gen_tokens_median": 325,
+      "gen_tokens_trials": [
+        325
+      ],
+      "dec_tps_median": 42.7,
+      "dec_tps_iqr": 0.0,
+      "dec_tps_q25": 42.71,
+      "dec_tps_q75": 42.71,
+      "dec_tps_trials": [
+        42.7
+      ],
+      "pf_tps_median": 152.3,
+      "fidelity_gate": {
+        "json_valid": true,
+        "count_ok": true,
+        "names_ok": true,
+        "args_schema_ok": true,
+        "exec_check_ok": true,
+        "passed": true,
+        "parsed_names": [
+          "read_file",
+          "run_cmd",
+          "patch_file"
+        ],
+        "error": null
+      },
+      "vram_peak_mib": 12297,
+      "vram_peak_pct": 75.4,
+      "vram_post_mib": 12230,
+      "gpu_util_peak_pct": 50.0,
+      "gpu_util_mean_pct": 30.3,
+      "mem_util_peak_pct": 18.0,
+      "mem_util_mean_pct": 15.3,
+      "power_peak_w": 94.2,
+      "power_mean_w": 89.7,
+      "temp_peak_c": 50,
+      "samples": 93,
+      "cap_vram_70_pass": false
+    }
+  }
+}
