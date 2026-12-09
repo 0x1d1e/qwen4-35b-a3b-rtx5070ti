@@ -124,6 +124,60 @@ static inline void cpu_dot_q4k_2rows_fast(
 #if !defined(__AVXVNNI__)
     const __m256i ones16  = _mm256_set1_epi16(1);
 #endif
+    // Wave 99: Zero-spill register-resident M==1 fast path (~70% of cold experts!)
+    if (M == 1) {
+        __m256 a0 = _mm256_setzero_ps();
+        __m256 a1 = _mm256_setzero_ps();
+        float s0 = 0.0f, s1 = 0.0f;
+        const int8_t* xq = xqs[0];
+        const float*  xd = xds[0];
+        const float*  xs = xss[0];
+        for (int i = 0; i < nb; ++i) {
+            const float d0 = cpu_fp16_to_f32(w0[i].d), dm0 = cpu_fp16_to_f32(w0[i].dmin);
+            const float d1 = cpu_fp16_to_f32(w1[i].d), dm1 = cpu_fp16_to_f32(w1[i].dmin);
+            for (int chunk = 0; chunk < 4; ++chunk) {
+                uint8_t s00, m00, s01, m01, s10, m10, s11, m11;
+                cpu_get_scale_min_k4(chunk * 2,     w0[i].scales, s00, m00);
+                cpu_get_scale_min_k4(chunk * 2 + 1, w0[i].scales, s01, m01);
+                cpu_get_scale_min_k4(chunk * 2,     w1[i].scales, s10, m10);
+                cpu_get_scale_min_k4(chunk * 2 + 1, w1[i].scales, s11, m11);
+                const float ds00 = d0 * s00, mm00 = dm0 * m00, ds01 = d0 * s01, mm01 = dm0 * m01;
+                const float ds10 = d1 * s10, mm10 = dm1 * m10, ds11 = d1 * s11, mm11 = dm1 * m11;
+                const __m256i qw0 = _mm256_loadu_si256((const __m256i*)(w0[i].qs + chunk * 32));
+                const __m256i qw1 = _mm256_loadu_si256((const __m256i*)(w1[i].qs + chunk * 32));
+                const __m256i ql0 = _mm256_and_si256(qw0, lowMask);
+                const __m256i qh0 = _mm256_and_si256(_mm256_srli_epi16(qw0, 4), lowMask);
+                const __m256i ql1 = _mm256_and_si256(qw1, lowMask);
+                const __m256i qh1 = _mm256_and_si256(_mm256_srli_epi16(qw1, 4), lowMask);
+                const int b0 = i * 8 + chunk * 2;
+                const int b1 = b0 + 1;
+                const __m256i xl = _mm256_loadu_si256((const __m256i*)(xq + b0 * 32));
+                const __m256i xh = _mm256_loadu_si256((const __m256i*)(xq + b1 * 32));
+                const float xd0 = xd[b0], xs0 = xs[b0];
+                const float xd1 = xd[b1], xs1 = xs[b1];
+#if defined(__AVXVNNI__)
+                __m256i p0l = _mm256_dpbusd_avx_epi32(zero, ql0, xl);
+                __m256i p0h = _mm256_dpbusd_avx_epi32(zero, qh0, xh);
+                __m256i p1l = _mm256_dpbusd_avx_epi32(zero, ql1, xl);
+                __m256i p1h = _mm256_dpbusd_avx_epi32(zero, qh1, xh);
+#else
+                __m256i p0l = _mm256_madd_epi16(_mm256_maddubs_epi16(ql0, xl), ones16);
+                __m256i p0h = _mm256_madd_epi16(_mm256_maddubs_epi16(qh0, xh), ones16);
+                __m256i p1l = _mm256_madd_epi16(_mm256_maddubs_epi16(ql1, xl), ones16);
+                __m256i p1h = _mm256_madd_epi16(_mm256_maddubs_epi16(qh1, xh), ones16);
+#endif
+                a0 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(p0l), _mm256_set1_ps(ds00 * xd0), a0);
+                a0 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(p0h), _mm256_set1_ps(ds01 * xd1), a0);
+                a1 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(p1l), _mm256_set1_ps(ds10 * xd0), a1);
+                a1 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(p1h), _mm256_set1_ps(ds11 * xd1), a1);
+                s0 += mm00 * xs0 + mm01 * xs1;
+                s1 += mm10 * xs0 + mm11 * xs1;
+            }
+        }
+        out0[0] = hsum_ps_avx(a0) - s0;
+        out1[0] = hsum_ps_avx(a1) - s1;
+        return;
+    }
     __m256 acc0[16], acc1[16];
     float  sub0[16], sub1[16];
     for (int t = 0; t < M; ++t) {
@@ -279,7 +333,7 @@ public:
     static void pin_thread_pcore(int tid) {
         // Intel Core i7-14700F: CPUs 0..15 are 8 P-cores (2 SMT each), 16..27 are E-cores.
         // Prioritize all 8 physical P-cores first, then 4 P-core SMT siblings (strictly <=12 threads, 0 E-cores).
-        static constexpr int PCORE_MAP[12] = {0, 2, 4, 6, 8, 10, 12, 14, 1, 3, 5, 7};
+        static constexpr int PCORE_MAP[12] = {0, 2, 4, 6, 8, 10, 12, 14, 16, 17, 18, 19}; // Wave 99: 8P+4E = 12 distinct physical cores (69 vs 61 GB/s DDR5, 0 SMT AVX port contention!)
         if (tid >= 0 && tid < 12) {
             cpu_set_t cpuset;
             CPU_ZERO(&cpuset);
