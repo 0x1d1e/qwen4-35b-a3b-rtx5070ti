@@ -6,7 +6,7 @@
 | :--- | :--- | :---: | :--- |
 | Dense Attn / GDN / Shared Experts / `lm_head` | `Q8_0`, `BF16`, `F32`, `Q4_K` | 2.50 GiB | 100% GDDR7 (`s8tc_packed` INT8-TC) |
 | INT4 KV Cache (`131,072` ctx, 10 QSA layers) | `INT4` | 0.68 GiB | 100% GDDR7 |
-| DFlash2 Speculative Drafter | `Q4_0` | 0.40 GiB | 100% GDDR7 (`T ∈ {4, 6, 8}`, 0-DIFF) |
+| DFlash2 Speculative Drafter | `Q4_0` | 0.40 GiB | 100% GDDR7 (`graph_df_draft`, `T ∈ {4, 6, 8}`, 0-DIFF) |
 | Routed MoE Experts (40L × 256E) | `Q4_K` | 16.88 GiB | Hot (~41% + idle prefill slab) in GDDR7; cold in DDR5 via 12T `8P+4E` AVX-VNNI |
 | PLE N-gram Table (`per_layer_token_embd`) | `IQ4_NL` | 10.73 GiB | NVMe `O_DIRECT` + 20 MiB lock-free RAM cache |
 | Token Embeddings (`token_embd`) | `BF16` | 0.95 GiB | NVMe `O_DIRECT` + 16 MiB lock-free RAM cache |
@@ -19,8 +19,8 @@
 - **Waves 94–98**: Hot P-core spin pool, AVX2 Q8 activation quantization, zero-copy `cudaHostAllocMapped` D2H/H2D, AVX2 per-token deterministic cold reduction fused into combine (`4.4×` less PCIe).
 - **Waves 99–101 (`89dfd99`)**: 100% per-layer CUDA Graph coverage for all `B ∈ {1, 4, 6, 8}` (`T_GRID = {4, 6, 8}`), `8P+4E` physical core pinning (`69.0 GB/s`), single-dispatch dynamic tile work-stealing, and 4-row zero-spill AVX-VNNI `M==1` Down microkernel (**215.3 tok/s peak**, **102.7** tool calling, **38.4 step/s**).
 
-## Open Hypotheses (Wave 102+)
+## Active Refactoring & Open Hypotheses (Wave 102+)
 
-1. **4-row AVX-VNNI Gate/Up `M==1` microkernel**: Mirror Wave 101's 4-row Down microkernel in Phase 1 Gate/Up to cut L1 activation reloads on single-token cold experts.
-2. **DFlash2 draft-step CUDA Graph**: Capture the DFlash2 drafter forward pass into a CUDA Graph to eliminate remaining eager WDDM launches between verify steps.
-3. **Asymmetric P/E tile sizing**: Give P-cores 64-row tiles and E-cores 16-row tiles in the dynamic work-stealer to reduce atomic contention and tail skew at the end of each layer.
+1. **DDD & Contract Hardening (Wave 102)**: Fail-closed benchmark release gates, unified canonical eager/graph layer execution, discovered & verified CPU topology affinity, explicit serving worker deadlines/cancellation, and explicit state/memory ownership.
+2. **4-row AVX-VNNI Gate/Up `M==1` microkernel**: Mirror Wave 101's 4-row Down microkernel in Phase 1 Gate/Up to cut L1 activation reloads on single-token cold experts (`0 MiB` VRAM).
+3. **Asymmetric P/E tile sizing**: Give P-cores larger tiles and E-cores smaller tiles in the dynamic work-stealer to reduce atomic contention and end-of-layer tail skew (`0 MiB` VRAM).

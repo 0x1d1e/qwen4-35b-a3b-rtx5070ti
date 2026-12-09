@@ -25,6 +25,7 @@ import signal
 import subprocess
 import sys
 import queue
+import select
 import threading
 import time
 import uuid
@@ -362,21 +363,90 @@ class IncrementalDecoder:
 
 
 class EngineWorker:
-    """Thread-safe manager around `--serve-stdin` or concurrent `--serve-batch` CUDA engine."""
+    """Thread-safe manager around `--serve-stdin` or concurrent `--serve-batch` CUDA engine.
+    Enforces explicit lifecycle, bounded queues, request deadlines, and cancellation."""
 
-    def __init__(self, cmd: List[str], default_mode: str = "hybrid"):
+    def __init__(
+        self,
+        cmd: List[str],
+        default_mode: str = "hybrid",
+        startup_timeout_s: float = 180.0,
+        request_timeout_s: float = 600.0,
+        max_queue_size: int = 4096,
+        max_inflight: int = 64,
+        auto_start: bool = True,
+    ):
         self.cmd = cmd
         self.default_mode = default_mode
         self.batch_mode = "--serve-batch" in cmd
+        self.startup_timeout_s = startup_timeout_s
+        self.request_timeout_s = request_timeout_s
+        self.max_queue_size = max_queue_size
+        self.max_inflight = max_inflight
         self.proc: Optional[subprocess.Popen[str]] = None
         self.lock = threading.Lock()
         self._q_lock = threading.Lock()
         self._queues: Dict[str, "queue.Queue[Tuple[str, Any]]"] = {}
-        self.start()
+        self._stop_ev = threading.Event()
+        self._reader_thread: Optional[threading.Thread] = None
+        if auto_start:
+            self.start()
+
+    @staticmethod
+    def _readline_with_deadline(
+        stream: Any,
+        deadline: float,
+        cancel_event: Optional[threading.Event] = None,
+        poll_s: float = 0.25,
+    ) -> Optional[str]:
+        """Read one line without unbounded blocking; raises TimeoutError on deadline or returns None on cancel."""
+        fd = stream.fileno()
+        while True:
+            if cancel_event is not None and cancel_event.is_set():
+                return None
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                raise TimeoutError("Engine read deadline exceeded")
+            ready, _, _ = select.select([fd], [], [], min(poll_s, rem))
+            if ready:
+                return stream.readline()
+
+    def _enqueue_bounded(self, q: "queue.Queue[Tuple[str, Any]]", item: Tuple[str, Any]) -> None:
+        try:
+            q.put(item, timeout=1.0)
+        except queue.Full:
+            try:
+                q.get_nowait()
+            except queue.Empty:
+                pass
+            try:
+                q.put_nowait(item)
+            except queue.Full:
+                pass
+
+    def _fail_all_queues(self, reason: str) -> None:
+        with self._q_lock:
+            for q in self._queues.values():
+                self._enqueue_bounded(q, ("err", reason))
+            self._queues.clear()
 
     def _batch_reader_loop(self) -> None:
-        assert self.proc is not None and self.proc.stdout is not None
-        for line in self.proc.stdout:
+        proc = self.proc
+        if proc is None or proc.stdout is None:
+            return
+        fd = proc.stdout.fileno()
+        while not self._stop_ev.is_set():
+            try:
+                ready, _, _ = select.select([fd], [], [], 0.25)
+            except (ValueError, OSError):
+                break
+            if not ready:
+                if proc.poll() is not None:
+                    break
+                continue
+            line = proc.stdout.readline()
+            if not line:
+                break
             s = line.strip()
             if not s:
                 continue
@@ -387,7 +457,7 @@ class EngineWorker:
                 with self._q_lock:
                     q = self._queues.get(rid)
                 if q is not None:
-                    q.put(("tokens", [tid]))
+                    self._enqueue_bounded(q, ("tokens", [tid]))
             elif tag == "DONE" and len(parts) >= 2:
                 rid = parts[1]
                 stats = {
@@ -399,21 +469,19 @@ class EngineWorker:
                 with self._q_lock:
                     q = self._queues.pop(rid, None)
                 if q is not None:
-                    q.put(("done", stats))
+                    self._enqueue_bounded(q, ("done", stats))
             elif tag == "ERR" and len(parts) >= 2:
                 rid = parts[1]
                 msg = " ".join(parts[2:]) if len(parts) > 2 else "engine error"
                 with self._q_lock:
                     q = self._queues.pop(rid, None)
                 if q is not None:
-                    q.put(("err", msg))
-        with self._q_lock:
-            for q in self._queues.values():
-                q.put(("err", "Engine process exited unexpectedly"))
-            self._queues.clear()
+                    self._enqueue_bounded(q, ("err", msg))
+        self._fail_all_queues("Engine process exited unexpectedly")
 
     def start(self) -> None:
         self.stop()
+        self._stop_ev.clear()
         print(f"[serve] Starting engine: {' '.join(shlex.quote(c) for c in self.cmd)}", flush=True)
         self.proc = subprocess.Popen(
             self.cmd,
@@ -424,30 +492,58 @@ class EngineWorker:
             bufsize=1,
         )
         assert self.proc.stdout is not None
+        deadline = time.monotonic() + self.startup_timeout_s
         while True:
-            line = self.proc.stdout.readline()
-            if not line:
+            try:
+                line = self._readline_with_deadline(self.proc.stdout, deadline, self._stop_ev)
+            except TimeoutError:
+                self.stop()
+                raise TimeoutError(f"Engine did not emit READY within {self.startup_timeout_s:.1f}s")
+            if line is None:
+                self.stop()
+                raise RuntimeError("Engine startup cancelled")
+            if line == "":
                 rc = self.proc.wait()
+                self.proc = None
                 raise RuntimeError(f"Engine exited before READY (rc={rc})")
             s = line.strip()
             if s == "READY" or s.startswith("READY "):
                 print(f"[serve] Engine {s} (batch_mode={self.batch_mode}).", flush=True)
                 if self.batch_mode:
-                    threading.Thread(target=self._batch_reader_loop, daemon=True).start()
+                    self._reader_thread = threading.Thread(target=self._batch_reader_loop, daemon=True)
+                    self._reader_thread.start()
                 return
             if s:
                 print(f"[engine] {s}", flush=True)
 
     def stop(self) -> None:
-        if self.proc is not None and self.proc.poll() is None:
-            try:
-                assert self.proc.stdin is not None
-                self.proc.stdin.write("QUIT\n")
-                self.proc.stdin.flush()
-                self.proc.wait(timeout=5)
-            except Exception:
-                self.proc.kill()
+        self._stop_ev.set()
+        self._fail_all_queues("Engine worker stopped")
+        proc = self.proc
         self.proc = None
+        if proc is not None:
+            if proc.poll() is None:
+                try:
+                    if proc.stdin is not None:
+                        proc.stdin.write("QUIT\n")
+                        proc.stdin.flush()
+                    proc.wait(timeout=1.0)
+                except Exception:
+                    proc.kill()
+                    try:
+                        proc.wait(timeout=2)
+                    except Exception:
+                        pass
+            for s in (proc.stdin, proc.stdout):
+                if s is not None:
+                    try:
+                        s.close()
+                    except Exception:
+                        pass
+        rt = self._reader_thread
+        self._reader_thread = None
+        if rt is not None and rt.is_alive() and rt is not threading.current_thread():
+            rt.join(timeout=2.0)
 
     def stream_tokens(
         self,
@@ -455,28 +551,45 @@ class EngineWorker:
         max_new: int,
         stop_ids: List[int],
         mode: Optional[str] = None,
+        timeout_s: Optional[float] = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> Iterable[Tuple[str, Any]]:
         stops_csv = ",".join(str(x) for x in stop_ids) if stop_ids else "-"
         prompt_csv = ",".join(str(x) for x in prompt_ids)
+        deadline = time.monotonic() + (timeout_s if timeout_s is not None else self.request_timeout_s)
         if self.batch_mode:
             rid = uuid.uuid4().hex[:12]
-            q: "queue.Queue[Tuple[str, Any]]" = queue.Queue()
+            q: "queue.Queue[Tuple[str, Any]]" = queue.Queue(maxsize=self.max_queue_size)
             with self._q_lock:
+                if len(self._queues) >= self.max_inflight:
+                    raise RuntimeError(f"Server overloaded: {self.max_inflight} inflight requests")
                 self._queues[rid] = q
             req_line = f"ADD {rid} {max_new} {stops_csv} {prompt_csv}\n"
-            with self.lock:
-                if self.proc is None or self.proc.poll() is not None:
-                    self.start()
-                assert self.proc is not None and self.proc.stdin is not None
-                self.proc.stdin.write(req_line)
-                self.proc.stdin.flush()
-            while True:
-                ev, payload = q.get()
-                if ev == "err":
-                    raise ValueError(str(payload))
-                yield (ev, payload)
-                if ev == "done":
-                    return
+            try:
+                with self.lock:
+                    if self.proc is None or self.proc.poll() is not None:
+                        self.start()
+                    assert self.proc is not None and self.proc.stdin is not None
+                    self.proc.stdin.write(req_line)
+                    self.proc.stdin.flush()
+                while True:
+                    if cancel_event is not None and cancel_event.is_set():
+                        return
+                    rem = deadline - time.monotonic()
+                    if rem <= 0:
+                        raise TimeoutError(f"Request {rid} exceeded deadline")
+                    try:
+                        ev, payload = q.get(timeout=min(0.25, rem))
+                    except queue.Empty:
+                        continue
+                    if ev == "err":
+                        raise ValueError(str(payload))
+                    yield (ev, payload)
+                    if ev == "done":
+                        return
+            finally:
+                with self._q_lock:
+                    self._queues.pop(rid, None)
 
         use_mode = mode or self.default_mode
         req_line = f"GEN {use_mode} {max_new} {stops_csv} {prompt_csv}\n"
@@ -494,8 +607,15 @@ class EngineWorker:
                 self.proc.stdin.flush()
 
             while True:
-                line = self.proc.stdout.readline()
-                if not line:
+                try:
+                    line = self._readline_with_deadline(self.proc.stdout, deadline, cancel_event)
+                except TimeoutError:
+                    self.stop()
+                    raise TimeoutError("Single-user generation exceeded deadline; worker restarted")
+                if line is None:
+                    self.stop()
+                    return
+                if line == "":
                     rc = self.proc.wait()
                     self.proc = None
                     raise RuntimeError(f"Engine process crashed mid-generation (rc={rc})")

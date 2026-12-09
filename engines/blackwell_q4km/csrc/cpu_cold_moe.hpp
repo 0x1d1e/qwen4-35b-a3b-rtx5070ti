@@ -9,6 +9,11 @@
 #include <algorithm>
 #include <thread>
 #include <vector>
+#include <fstream>
+#include <sstream>
+#include <set>
+#include <string>
+#include <errno.h>
 
 namespace q4iq {
 
@@ -510,16 +515,128 @@ public:
     int n_threads = 0;
     std::vector<std::thread> workers;
 
-    static void pin_thread_pcore(int tid) {
-        // Intel Core i7-14700F: CPUs 0..15 are 8 P-cores (2 SMT each), 16..27 are E-cores.
-        // Prioritize all 8 physical P-cores first, then 4 P-core SMT siblings (strictly <=12 threads, 0 E-cores).
-        static constexpr int PCORE_MAP[12] = {0, 2, 4, 6, 8, 10, 12, 14, 16, 17, 18, 19}; // Wave 99: 8P+4E = 12 distinct physical cores (69 vs 61 GB/s DDR5, 0 SMT AVX port contention!)
-        if (tid >= 0 && tid < 12) {
-            cpu_set_t cpuset;
-            CPU_ZERO(&cpuset);
-            CPU_SET(PCORE_MAP[tid], &cpuset);
-            pthread_setaffinity_np(pthread_self(), sizeof(cpu_set_t), &cpuset);
+    std::vector<int> discovered_cpus;
+    std::atomic<int> affinity_errors{0};
+    std::atomic<int> affinity_verified{0};
+
+    static std::vector<int> parse_cpu_list_str(const std::string& s) {
+        std::vector<int> out;
+        std::stringstream ss(s);
+        std::string tok;
+        while (std::getline(ss, tok, ',')) {
+            if (tok.empty()) continue;
+            auto dash = tok.find('-');
+            if (dash != std::string::npos) {
+                int lo = std::stoi(tok.substr(0, dash));
+                int hi = std::stoi(tok.substr(dash + 1));
+                for (int c = lo; c <= hi; ++c) out.push_back(c);
+            } else {
+                out.push_back(std::stoi(tok));
+            }
         }
+        return out;
+    }
+
+    static bool read_sysfs_line(const std::string& path, std::string& out) {
+        std::ifstream f(path);
+        if (!f.is_open()) return false;
+        std::getline(f, out);
+        return !out.empty();
+    }
+
+    static const std::vector<int>& initial_allowed_cpus() {
+        // Capture process-level allowed CPUs ONCE before tid=0 pins itself to a single core.
+        static const std::vector<int> cached = []() {
+            cpu_set_t allowed;
+            CPU_ZERO(&allowed);
+            std::vector<int> list;
+            if (sched_getaffinity(0, sizeof(allowed), &allowed) == 0) {
+                for (int c = 0; c < CPU_SETSIZE; ++c) {
+                    if (CPU_ISSET(c, &allowed)) list.push_back(c);
+                }
+            }
+            if (list.empty()) {
+                int ncpu = (int)std::thread::hardware_concurrency();
+                for (int c = 0; c < std::max(1, ncpu); ++c) list.push_back(c);
+            }
+            return list;
+        }();
+        return cached;
+    }
+
+    static std::vector<int> discover_physical_cpus(int need) {
+        const std::vector<int>& allowed_list = initial_allowed_cpus();
+        std::set<int> allowed_set(allowed_list.begin(), allowed_list.end());
+
+        if (const char* env_list = std::getenv("BW_CPU_AFFINITY_LIST"); env_list && *env_list) {
+            std::vector<int> custom;
+            for (int c : parse_cpu_list_str(env_list)) {
+                if (allowed_set.count(c)) custom.push_back(c);
+            }
+            if ((int)custom.size() >= need) {
+                custom.resize(need);
+                return custom;
+            }
+        }
+
+        auto pick_unique_cores = [&](const std::vector<int>& candidates, std::vector<int>& dst, std::set<int>& used_cpus) {
+            std::set<int> seen_core_ids;
+            for (int c : candidates) {
+                if (!allowed_set.count(c) || used_cpus.count(c)) continue;
+                std::string cid_str;
+                int cid = c;
+                if (read_sysfs_line("/sys/devices/system/cpu/cpu" + std::to_string(c) + "/topology/core_id", cid_str)) {
+                    try { cid = std::stoi(cid_str); } catch (...) { cid = c; }
+                }
+                if (seen_core_ids.insert(cid).second) {
+                    dst.push_back(c);
+                    used_cpus.insert(c);
+                    if ((int)dst.size() >= need) return;
+                }
+            }
+        };
+
+        std::vector<int> selected;
+        std::set<int> used;
+        std::string pcore_s, ecore_s;
+        if (read_sysfs_line("/sys/devices/cpu_core/cpus", pcore_s)) {
+            pick_unique_cores(parse_cpu_list_str(pcore_s), selected, used);
+        }
+        if ((int)selected.size() < need && read_sysfs_line("/sys/devices/cpu_atom/cpus", ecore_s)) {
+            pick_unique_cores(parse_cpu_list_str(ecore_s), selected, used);
+        }
+        if ((int)selected.size() < need) {
+            pick_unique_cores(allowed_list, selected, used);
+        }
+        for (int c : allowed_list) {
+            if ((int)selected.size() >= need) break;
+            if (used.insert(c).second) selected.push_back(c);
+        }
+        return selected;
+    }
+
+    void pin_and_verify_thread(int tid) {
+        if (tid < 0 || tid >= (int)discovered_cpus.size()) return;
+        int target_cpu = discovered_cpus[tid];
+        cpu_set_t cpuset;
+        CPU_ZERO(&cpuset);
+        CPU_SET(target_cpu, &cpuset);
+        int rc = pthread_setaffinity_np(pthread_self(), sizeof(cpu_set_t), &cpuset);
+        if (rc != 0) {
+            affinity_errors.fetch_add(1, std::memory_order_relaxed);
+            fprintf(stderr, "[cpu_cold] ERROR: pthread_setaffinity_np(tid=%d, cpu=%d) failed (rc=%d)\n", tid, target_cpu, rc);
+            return;
+        }
+        cpu_set_t verify;
+        CPU_ZERO(&verify);
+        int grc = pthread_getaffinity_np(pthread_self(), sizeof(cpu_set_t), &verify);
+        if (grc != 0 || !CPU_ISSET(target_cpu, &verify) || CPU_COUNT(&verify) != 1) {
+            affinity_errors.fetch_add(1, std::memory_order_relaxed);
+            fprintf(stderr, "[cpu_cold] ERROR: affinity verification failed for tid=%d target_cpu=%d (grc=%d count=%d)\n",
+                    tid, target_cpu, grc, CPU_COUNT(&verify));
+            return;
+        }
+        affinity_verified.fetch_add(1, std::memory_order_relaxed);
     }
 
     void init(int req_threads) {
@@ -527,13 +644,16 @@ public:
         if (n_threads == clamped) return;
         stop();
         n_threads = clamped;
+        discovered_cpus = discover_physical_cpus(n_threads);
+        affinity_errors.store(0, std::memory_order_relaxed);
+        affinity_verified.store(0, std::memory_order_relaxed);
         shutdown_flag.store(false, std::memory_order_relaxed);
         job_gen.store(0, std::memory_order_relaxed);
-        pin_thread_pcore(0);
+        pin_and_verify_thread(0);
         workers.reserve(n_threads - 1);
         for (int t = 1; t < n_threads; ++t) {
             workers.emplace_back([this, t]() {
-                pin_thread_pcore(t);
+                pin_and_verify_thread(t);
                 uint64_t seen_gen = 0;
                 while (true) {
                     int spins = 0;
@@ -554,6 +674,15 @@ public:
                 }
             });
         }
+        for (int sp = 0; sp < 10000 && (affinity_verified.load() + affinity_errors.load()) < n_threads; ++sp) {
+            std::this_thread::yield();
+        }
+        fprintf(stderr, "[cpu_cold] Topology pinned %d/%d threads (errors=%d) CPUs=[",
+                affinity_verified.load(), n_threads, affinity_errors.load());
+        for (size_t i = 0; i < discovered_cpus.size(); ++i) {
+            fprintf(stderr, "%s%d", i ? "," : "", discovered_cpus[i]);
+        }
+        fprintf(stderr, "]\n");
     }
 
     void stop() {

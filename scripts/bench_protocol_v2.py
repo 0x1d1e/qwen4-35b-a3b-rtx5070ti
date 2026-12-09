@@ -17,6 +17,7 @@ import re
 import shlex
 import statistics
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -151,13 +152,18 @@ class GpuMonitor:
             samples.append(post)
         if rpost is not None:
             rsamples.append(rpost)
+        has_ram = len(rsamples) > 0
+        ram_peak = max(rsamples) if has_ram else None
+        cap_ram_peak_pass = (ram_peak <= 15360.0) if has_ram else False
         if not samples:
             return {
-                "vram_peak_mib": 0, "vram_peak_pct": 0.0, "vram_post_mib": 0,
-                "gpu_util_peak_pct": 0.0, "gpu_util_mean_pct": 0.0,
-                "mem_util_peak_pct": 0.0, "mem_util_mean_pct": 0.0,
-                "power_peak_w": 0.0, "power_mean_w": 0.0, "temp_peak_c": 0,
-                "samples": 0, "cap_vram_70_pass": False,
+                "vram_peak_mib": None, "vram_peak_pct": None, "vram_post_mib": None,
+                "gpu_util_peak_pct": None, "gpu_util_mean_pct": None,
+                "mem_util_peak_pct": None, "mem_util_mean_pct": None,
+                "power_peak_w": None, "power_mean_w": None, "temp_peak_c": None,
+                "samples": 0, "cap_vram_70_pass": False, "cap_gpu_util_70_pass": False,
+                "ram_samples": len(rsamples), "ram_peak_mib": ram_peak,
+                "cap_ram_peak_15g_pass": cap_ram_peak_pass,
             }
         vrams = [x[0] for x in samples]
         gutils = [x[1] for x in samples]
@@ -166,12 +172,13 @@ class GpuMonitor:
         temps = [x[4] for x in samples]
         vpeak = max(vrams)
         vpct = round(vpeak / VRAM_TOTAL_MIB * 100.0, 1)
+        gmean = round(statistics.mean(gutils), 1)
         return {
             "vram_peak_mib": vpeak,
             "vram_peak_pct": vpct,
             "vram_post_mib": post[0] if post else vrams[-1],
             "gpu_util_peak_pct": round(max(gutils), 1),
-            "gpu_util_mean_pct": round(statistics.mean(gutils), 1),
+            "gpu_util_mean_pct": gmean,
             "mem_util_peak_pct": round(max(mutils), 1),
             "mem_util_mean_pct": round(statistics.mean(mutils), 1),
             "power_peak_w": round(max(pwrs), 1),
@@ -179,8 +186,10 @@ class GpuMonitor:
             "temp_peak_c": max(temps),
             "samples": len(samples),
             "cap_vram_70_pass": vpct <= 70.0,
-            "ram_peak_mib": max(rsamples) if rsamples else 0.0,
-            "cap_ram_peak_15g_pass": (max(rsamples) <= 15360.0) if rsamples else True,
+            "cap_gpu_util_70_pass": gmean <= 70.0,
+            "ram_samples": len(rsamples),
+            "ram_peak_mib": ram_peak,
+            "cap_ram_peak_15g_pass": cap_ram_peak_pass,
         }
 
 
@@ -615,6 +624,56 @@ def run_llama_backend(args, tok, mon: GpuMonitor, wanted: set):
             proc.kill()
 
 
+def evaluate_release_gate(results: dict, require_parity: bool = True, require_ram: bool = True) -> dict:
+    """Fail-closed release gate: missing telemetry or any cap/parity/fidelity failure rejects the run."""
+    failures = []
+    if require_parity:
+        gp = results.get("greedy_parity")
+        if not isinstance(gp, dict) or gp.get("passed") is not True:
+            failures.append(f"greedy_parity failed or missing: {gp}")
+
+    workloads = results.get("workloads") or {}
+    for name, rec in workloads.items():
+        if not isinstance(rec, dict):
+            failures.append(f"{name}: invalid record")
+            continue
+        if (rec.get("samples") or 0) <= 0:
+            failures.append(f"{name}: zero GPU telemetry samples (unverified)")
+        if rec.get("cap_vram_70_pass") is not True:
+            failures.append(f"{name}: VRAM cap failed ({rec.get('vram_peak_pct')}%)")
+        if rec.get("cap_gpu_util_70_pass") is False:
+            failures.append(f"{name}: mean GPU util > 70% ({rec.get('gpu_util_mean_pct')}%)")
+        if require_ram:
+            if (rec.get("ram_samples") or 0) <= 0:
+                failures.append(f"{name}: zero RAM telemetry samples (unverified)")
+            if rec.get("cap_ram_peak_15g_pass") is not True:
+                failures.append(f"{name}: peak RAM cap failed ({rec.get('ram_peak_mib')} MiB)")
+            if "cap_ram_15g_pass" in rec and rec.get("cap_ram_15g_pass") is not True:
+                failures.append(f"{name}: RSS cap failed ({rec.get('rss_mib')} MiB)")
+        fg = rec.get("fidelity_gate")
+        if fg is not None and (not isinstance(fg, dict) or fg.get("passed") is not True):
+            failures.append(f"{name}: fidelity_gate failed ({fg})")
+
+    occ = results.get("occupied_sweep") or {}
+    for name, rec in occ.items():
+        if not isinstance(rec, dict):
+            failures.append(f"occupied_sweep.{name}: invalid record")
+            continue
+        if rec.get("needle_pass") is not True:
+            failures.append(f"occupied_sweep.{name}: needle_pass failed")
+        if (rec.get("samples") or 0) <= 0:
+            failures.append(f"occupied_sweep.{name}: zero GPU telemetry samples (unverified)")
+        if rec.get("cap_vram_70_pass") is not True:
+            failures.append(f"occupied_sweep.{name}: VRAM cap failed ({rec.get('vram_peak_pct')}%)")
+        if require_ram:
+            if (rec.get("ram_samples") or 0) <= 0:
+                failures.append(f"occupied_sweep.{name}: zero RAM telemetry samples (unverified)")
+            if rec.get("cap_ram_peak_15g_pass") is not True:
+                failures.append(f"occupied_sweep.{name}: peak RAM cap failed ({rec.get('ram_peak_mib')} MiB)")
+
+    return {"passed": len(failures) == 0, "failures": failures}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--backend", choices=["blackwell", "llama"], default="blackwell")
@@ -749,6 +808,17 @@ def main():
 
             if args.occupied_sweep:
                 run_occupied_sweep(proc, tok, args.mode, mon, args.out, results, include_112k_16k=not args.skip_112k_16k)
+            gate_res = evaluate_release_gate(
+                results,
+                require_parity=(not args.skip_parity),
+                require_ram=True,
+            )
+            results["release_gate"] = gate_res
+            with open(args.out, "w") as f:
+                json.dump(results, f, indent=2)
+            print("RELEASE_GATE", gate_res, flush=True)
+            if not gate_res["passed"]:
+                sys.exit(1)
         finally:
             try:
                 proc.stdin.write("QUIT\n"); proc.stdin.flush()
