@@ -1,0 +1,155 @@
+{
+  "schema": "qwen4.protocol_v2.v2",
+  "backend": "blackwell_q4km",
+  "timestamp_utc": "2026-12-09T08:59:40.415251+00:00",
+  "mode": "dflash2",
+  "vram_cap_mb": 8400,
+  "cpu_threads": 12,
+  "ram_cap_mb": 15360,
+  "gpu_cold_pct": 0,
+  "frozen_ctx": 131072,
+  "frozen_max_gen": 16384,
+  "greedy_parity": {
+    "mode_compared": "nospec vs dflash2",
+    "passed": true,
+    "checks": {
+      "RUST_1K": {
+        "passed": true,
+        "ref_tokens": 256,
+        "cand_tokens": 256,
+        "matched_tokens": 256,
+        "first_diff_idx": null
+      },
+      "TOOL_CALLING": {
+        "passed": true,
+        "ref_tokens": 391,
+        "cand_tokens": 391,
+        "matched_tokens": 391,
+        "first_diff_idx": null
+      }
+    }
+  },
+  "workloads": {
+    "RUST_1K": {
+      "trials": 1,
+      "prompt_tokens": 50,
+      "requested_max_new": 1024,
+      "gen_tokens_median": 1024,
+      "gen_tokens_trials": [
+        1024
+      ],
+      "dec_tps_median": 45.6,
+      "dec_tps_iqr": 0.0,
+      "dec_tps_q25": 45.6,
+      "dec_tps_q75": 45.6,
+      "dec_tps_trials": [
+        45.6
+      ],
+      "pf_tps_median": 28.1,
+      "avg_accept_median": 2.9,
+      "rss_mib": 14572.6,
+      "cap_ram_15g_pass": true,
+      "storage_read_delta_bytes": 3271012352,
+      "fidelity_gate": null,
+      "vram_peak_mib": 9728,
+      "vram_peak_pct": 59.7,
+      "vram_post_mib": 9728,
+      "gpu_util_peak_pct": 49.0,
+      "gpu_util_mean_pct": 21.8,
+      "mem_util_peak_pct": 13.0,
+      "mem_util_mean_pct": 10.2,
+      "power_peak_w": 81.3,
+      "power_mean_w": 75.6,
+      "temp_peak_c": 52,
+      "samples": 210,
+      "cap_vram_70_pass": true,
+      "ram_peak_mib": 14586.4,
+      "cap_ram_peak_15g_pass": true
+    },
+    "TOOL_CALLING": {
+      "trials": 1,
+      "prompt_tokens": 131,
+      "requested_max_new": 512,
+      "gen_tokens_median": 393,
+      "gen_tokens_trials": [
+        393
+      ],
+      "dec_tps_median": 48.5,
+      "dec_tps_iqr": 0.0,
+      "dec_tps_q25": 48.5,
+      "dec_tps_q75": 48.5,
+      "dec_tps_trials": [
+        48.5
+      ],
+      "pf_tps_median": 70.2,
+      "avg_accept_median": 3.18,
+      "rss_mib": 14579.5,
+      "cap_ram_15g_pass": true,
+      "storage_read_delta_bytes": 2579210240,
+      "fidelity_gate": {
+        "json_valid": true,
+        "count_ok": true,
+        "names_ok": true,
+        "args_schema_ok": true,
+        "exec_check_ok": true,
+        "passed": true,
+        "parsed_names": [
+          "read_file",
+          "run_cmd",
+          "patch_file"
+        ],
+        "error": null
+      },
+      "vram_peak_mib": 9728,
+      "vram_peak_pct": 59.7,
+      "vram_post_mib": 9728,
+      "gpu_util_peak_pct": 44.0,
+      "gpu_util_mean_pct": 22.7,
+      "mem_util_peak_pct": 17.0,
+      "mem_util_mean_pct": 9.3,
+      "power_peak_w": 80.5,
+      "power_mean_w": 71.0,
+      "temp_peak_c": 52,
+      "samples": 87,
+      "cap_vram_70_pass": true,
+      "ram_peak_mib": 14600.1,
+      "cap_ram_peak_15g_pass": true
+    },
+    "SUSTAINED_16K": {
+      "trials": 1,
+      "prompt_tokens": 85,
+      "requested_max_new": 16384,
+      "gen_tokens_median": 5182,
+      "gen_tokens_trials": [
+        5182
+      ],
+      "dec_tps_median": 43.8,
+      "dec_tps_iqr": 0.0,
+      "dec_tps_q25": 43.8,
+      "dec_tps_q75": 43.8,
+      "dec_tps_trials": [
+        43.8
+      ],
+      "pf_tps_median": 44.1,
+      "avg_accept_median": 2.86,
+      "rss_mib": 14581.9,
+      "cap_ram_15g_pass": true,
+      "storage_read_delta_bytes": 10816815104,
+      "fidelity_gate": null,
+      "vram_peak_mib": 9740,
+      "vram_peak_pct": 59.7,
+      "vram_post_mib": 9728,
+      "gpu_util_peak_pct": 45.0,
+      "gpu_util_mean_pct": 22.2,
+      "mem_util_peak_pct": 17.0,
+      "mem_util_mean_pct": 10.6,
+      "power_peak_w": 85.7,
+      "power_mean_w": 79.1,
+      "temp_peak_c": 57,
+      "samples": 989,
+      "cap_vram_70_pass": true,
+      "ram_peak_mib": 14604.0,
+      "cap_ram_peak_15g_pass": true
+    }
+  }
+}

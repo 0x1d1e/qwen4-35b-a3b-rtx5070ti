@@ -172,6 +172,7 @@ struct LayerWeightsIQ {
     size_t cold_uva_off = 0, cold_bytes = 0;     // contiguous cold slab in h_exp_uva for async H2D prefill!
     std::array<const uint8_t*, NUM_EXPERTS> h_ptrs{};
     std::array<const uint8_t*, NUM_EXPERTS> h_ptrs_staged{};
+    std::array<const uint8_t*, NUM_EXPERTS> h_ptrs_gpu_only{};
     std::array<bool, NUM_EXPERTS> in_vram{};
     std::array<bool, NUM_EXPERTS> is_nvme{};
     std::array<size_t, NUM_EXPERTS> nvme_stage_off{};
@@ -369,6 +370,8 @@ struct Qwen4IQEngine {
     uint64_t ple_file_bytes = 0;
     // Wave 66: Built-in per-layer critical-path profiler (BW_PROFILE_LAYERS=1)
     bool     profile_layers = false;
+    FILE*    route_trace_fp = nullptr;
+    uint32_t route_trace_step = 0;
     bool     profile_roofline = false;
     uint64_t prof_steps = 0;
     double prof_embed_ms = 0, prof_ple_ms = 0, prof_attn_ms = 0, prof_router_ms = 0;
@@ -781,6 +784,12 @@ struct Qwen4IQEngine {
         if (const char* e = std::getenv("BW_STAGE_DECODE_CACHE")) use_stage_decode_cache = (atoi(e) != 0);
         if (const char* e = std::getenv("BW_PROFILE_LAYERS")) profile_layers = (atoi(e) != 0);
         if (const char* e = std::getenv("BW_PROFILE_ROOFLINE")) profile_roofline = (atoi(e) != 0);
+        if (const char* e = std::getenv("BW_TRACE_ROUTES")) {
+            if (e[0] && !route_trace_fp) {
+                route_trace_fp = fopen(e, "wb");
+                if (!route_trace_fp) fprintf(stderr, "[WARN] failed to open BW_TRACE_ROUTES=%s\n", e);
+            }
+        }
         if (!h_swap_bounce) {
             swap_bounce_cap = 8ULL * 2ULL * 1024ULL * 1024ULL; // 16 MiB batched 8-slot pinned bounce pool
             CUDA_CHECK(cudaHostAlloc(&h_swap_bounce, swap_bounce_cap, cudaHostAllocDefault));
@@ -1901,15 +1910,36 @@ struct Qwen4IQEngine {
     void read_nvme_blob(int l, int e, uint8_t* dst, uint8_t* dio_scratch) const {
         size_t bsz = layers[l].blob_bytes;
         uint64_t foff = layers[l].exp_file_off + (uint64_t)e * bsz;
+        auto pread_exact = [&](uint8_t* buf, size_t need, off_t off) -> bool {
+            size_t done = 0;
+            while (done < need) {
+                ssize_t r = pread(exp_direct_fd, buf + done, need - done, off + (off_t)done);
+                if (r < 0) {
+                    if (errno == EINTR) continue;
+                    return false;
+                }
+                if (r == 0) return false;
+                done += (size_t)r;
+            }
+            return true;
+        };
         if (exp_direct_io) {
             constexpr uint64_t ALIGN = 4096;
             uint64_t a_off = foff & ~(ALIGN - 1);
             size_t head = (size_t)(foff - a_off);
             size_t a_len = (head + bsz + ALIGN - 1) & ~(ALIGN - 1);
-            ssize_t got = pread(exp_direct_fd, dio_scratch, a_len, (off_t)a_off);
-            if (got >= (ssize_t)(head + bsz)) memcpy(dst, dio_scratch + head, bsz);
+            if (!pread_exact(dio_scratch, a_len, (off_t)a_off)) {
+                fprintf(stderr, "[FATAL] O_DIRECT pread_exact failed (l=%d e=%d a_len=%zu a_off=%llu errno=%d)\n",
+                        l, e, a_len, (unsigned long long)a_off, errno);
+                abort();
+            }
+            memcpy(dst, dio_scratch + head, bsz);
         } else {
-            ssize_t got = pread(exp_direct_fd, dst, bsz, (off_t)foff); (void)got;
+            if (!pread_exact(dst, bsz, (off_t)foff)) {
+                fprintf(stderr, "[FATAL] buffered pread_exact failed (l=%d e=%d bsz=%zu foff=%llu errno=%d)\n",
+                        l, e, bsz, (unsigned long long)foff, errno);
+                abort();
+            }
         }
     }
 
@@ -2079,7 +2109,7 @@ struct Qwen4IQEngine {
             CUDA_CHECK(cudaStreamWaitEvent(stream, ev_stage_done, 0));
             for (int l = 0; l < NUM_LAYERS; ++l) {
                 if (!dirty[l] || !layers[l].d_exp_ptrs_gpu_only) continue;
-                std::array<const uint8_t*, NUM_EXPERTS> gpu_only{};
+                auto& gpu_only = layers[l].h_ptrs_gpu_only;
                 for (int e = 0; e < NUM_EXPERTS; ++e) {
                     gpu_only[e] = layers[l].in_vram[e] ? layers[l].h_ptrs[e] : nullptr;
                 }
@@ -2496,6 +2526,17 @@ struct Qwen4IQEngine {
                 uint32_t* lhist  = h_exp_hist.data()  + (size_t)l * NUM_EXPERTS;
                 uint32_t* lshort = h_exp_short.data() + (size_t)l * NUM_EXPERTS;
                 uint8_t step_seen[NUM_EXPERTS]{};
+                if (route_trace_fp && B <= 16) {
+                    uint32_t hdr[3] = {route_trace_step, (uint32_t)l, (uint32_t)B};
+                    uint8_t eids[16 * 8];
+                    for (int t = 0; t < B; ++t) {
+                        for (int sl = 0; sl < 8; ++sl) {
+                            eids[t * 8 + sl] = (uint8_t)h_cold_topk_ids[t * 8 + sl];
+                        }
+                    }
+                    fwrite(hdr, sizeof(uint32_t), 3, route_trace_fp);
+                    fwrite(eids, 1, (size_t)B * 8, route_trace_fp);
+                }
                 for (int t = 0; t < B; ++t) {
                     for (int sl = 0; sl < 8; ++sl) {
                         int eid = h_cold_topk_ids[t * 8 + sl];
@@ -2589,6 +2630,9 @@ struct Qwen4IQEngine {
                 fflush(stderr);
             }
         }
+        if (route_trace_fp && B <= 16) {
+            route_trace_step++;
+        }
     }
 
     // Defined right below in global scope (tiny 20-line kernel)
@@ -2675,10 +2719,11 @@ struct Qwen4IQEngine {
             if (!execs.empty()) {
                 // 1 sync for entire D2H batch
                 CUDA_CHECK(cudaStreamSynchronize(exp_copy_stream));
-                // Queue all H2D copies asynchronously on exp_copy_stream, overlapped with CPU memcpy of evicted weights
+                // Queue all H2D copies asynchronously on exp_copy_stream, then wait before overwriting h_exp_uva
                 for (const auto& sw : execs) {
                     CUDA_CHECK(cudaMemcpyAsync(sw.vptr, sw.hptr_host, sw.bsz, cudaMemcpyHostToDevice, exp_copy_stream));
                 }
+                CUDA_CHECK(cudaStreamSynchronize(exp_copy_stream));
                 for (const auto& sw : execs) {
                     memcpy(sw.hptr_host, sw.bounce, sw.bsz);
                     auto& lw = layers[sw.l];
@@ -2696,7 +2741,7 @@ struct Qwen4IQEngine {
                     CUDA_CHECK(cudaMemcpyAsync(lw.d_exp_ptrs, lw.h_ptrs.data(), NUM_EXPERTS * sizeof(uint8_t*), cudaMemcpyHostToDevice, exp_copy_stream));
                     CUDA_CHECK(cudaMemcpyAsync(lw.d_exp_ptrs_staged, lw.h_ptrs_staged.data(), NUM_EXPERTS * sizeof(uint8_t*), cudaMemcpyHostToDevice, exp_copy_stream));
                     if (lw.d_exp_ptrs_gpu_only) {
-                        std::array<const uint8_t*, NUM_EXPERTS> gpu_only{};
+                        auto& gpu_only = lw.h_ptrs_gpu_only;
                         for (int e = 0; e < NUM_EXPERTS; ++e) {
                             if (lw.in_vram[e]) {
                                 gpu_only[e] = lw.h_ptrs[e];
@@ -3255,6 +3300,7 @@ struct Qwen4IQEngine {
 
             bool sparse = (cur_pos + T > 2051);
             int n_acc = 1;
+            int used_vt = 0;
             if (got_lookup) {
                 h_io->in.pos = cur_pos;
                 CUDA_CHECK(cudaMemcpyAsync(d_pos, &h_io->in.pos, sizeof(int), cudaMemcpyHostToDevice, stream));
@@ -3294,48 +3340,9 @@ struct Qwen4IQEngine {
                 }
                 CUDA_CHECK(cudaStreamSynchronize(stream));
                 used_B = vt;
+                used_vt = vt;
                 n_acc = h_io->out.n_acc;
                 for (int k = 0; k < n_acc; ++k) verify_ids[k] = h_io->out.verify_ids[k];
-                if (cold_adaptive) {
-                    float step_ms = (float)((now_sec() - step_t0) * 1e3);
-                    if (step_ms < 5.0f) step_ms = 5.0f;
-                    if (step_ms > 200.0f) step_ms = 200.0f;
-                    // Right-censored geometric match probability update:
-                    // n_acc - 1 draft tokens matched out of min(n_acc, vt - 1) draft positions tested
-                    int tested = std::min(n_acc, vt - 1);
-                    if (tested > 0) {
-                        float obs_p = (float)(n_acc - 1) / (float)tested;
-                        float alpha_p = (n_acc == vt) ? 0.30f : 0.22f;
-                        p_ema = (1.0f - alpha_p) * p_ema + alpha_p * obs_p;
-                        if (p_ema < 0.10f) p_ema = 0.10f;
-                        if (p_ema > 0.985f) p_ema = 0.985f;
-                    }
-                    // Online affine latency update: L(T) = lat_base + lat_slope * (T - 1)
-                    float x = (float)(vt - 1);
-                    float pred_ms = lat_base + lat_slope * x;
-                    float err_ms = step_ms - pred_ms;
-                    lat_base  += 0.14f * err_ms;
-                    lat_slope += 0.035f * err_ms * (x - 4.0f) / 4.0f;
-                    if (lat_base < 10.0f) lat_base = 10.0f;
-                    if (lat_base > 65.0f) lat_base = 65.0f;
-                    if (lat_slope < 0.8f) lat_slope = 0.8f;
-                    if (lat_slope > 10.0f) lat_slope = 10.0f;
-                    if (n_acc == vt) {
-                        cur_df_T = 8;
-                    } else {
-                        int best_T = 5;
-                        float best_tps = -1.0f;
-                        for (int i = 0; i < 4; ++i) {
-                            int cand_T = T_GRID[i];
-                            if (cand_T > 8) continue;
-                            float ea = (1.0f - powf(p_ema, (float)cand_T)) / (1.0f - p_ema);
-                            float el = lat_base + lat_slope * (float)(cand_T - 1);
-                            float tps = ea / std::max(5.0f, el);
-                            if (tps > best_tps) { best_tps = tps; best_T = cand_T; }
-                        }
-                        cur_df_T = best_T;
-                    }
-                }
             } else {
                 break;
             }
@@ -3371,6 +3378,43 @@ struct Qwen4IQEngine {
             }
             if ((steps == 16 || (steps & 63) == 0) && use_dynamic_residency && use_cpu_cold_moe && vram_experts < total_experts) {
                 rebalance_experts_online(3);
+            }
+            if (cold_adaptive && !got_lookup && used_vt > 0) {
+                float step_ms = (float)((now_sec() - step_t0) * 1e3);
+                if (step_ms < 5.0f) step_ms = 5.0f;
+                if (step_ms > 200.0f) step_ms = 200.0f;
+                int tested = std::min(n_acc, used_vt - 1);
+                if (tested > 0) {
+                    float obs_p = (float)(n_acc - 1) / (float)tested;
+                    float alpha_p = (n_acc == used_vt) ? 0.30f : 0.22f;
+                    p_ema = (1.0f - alpha_p) * p_ema + alpha_p * obs_p;
+                    if (p_ema < 0.10f) p_ema = 0.10f;
+                    if (p_ema > 0.985f) p_ema = 0.985f;
+                }
+                float x = (float)(used_vt - 1);
+                float pred_ms = lat_base + lat_slope * x;
+                float err_ms = step_ms - pred_ms;
+                lat_base  += 0.14f * err_ms;
+                lat_slope += 0.035f * err_ms * (x - 4.0f) / 4.0f;
+                if (lat_base < 10.0f) lat_base = 10.0f;
+                if (lat_base > 65.0f) lat_base = 65.0f;
+                if (lat_slope < 0.8f) lat_slope = 0.8f;
+                if (lat_slope > 10.0f) lat_slope = 10.0f;
+                if (n_acc == used_vt) {
+                    cur_df_T = 8;
+                } else {
+                    int best_T = 5;
+                    float best_tps = -1.0f;
+                    for (int i = 0; i < 4; ++i) {
+                        int cand_T = T_GRID[i];
+                        if (cand_T > 8) continue;
+                        float ea = (1.0f - powf(p_ema, (float)cand_T)) / (1.0f - p_ema);
+                        float el = lat_base + lat_slope * (float)(cand_T - 1);
+                        float tps = ea / std::max(5.0f, el);
+                        if (tps > best_tps) { best_tps = tps; best_T = cand_T; }
+                    }
+                    cur_df_T = best_T;
+                }
             }
 
             bool stopped = false;

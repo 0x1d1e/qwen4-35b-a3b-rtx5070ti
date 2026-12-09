@@ -420,9 +420,9 @@ def run_agentic_real_bw(proc, tok, mode: str, mon: GpuMonitor):
 
 
 def run_greedy_parity(proc, tok, mode: str):
+    """Mandatory greedy parity check: nospec vs active speculative mode (frozen residency for exact GPU/CPU match)."""
     proc.stdin.write("FREEZE_RESIDENCY 1\n"); proc.stdin.flush()
     proc.stdout.readline()
-    """Mandatory greedy parity check: nospec vs active speculative mode."""
     if mode == "nospec":
         return {"skipped": True, "reason": "mode is already nospec", "passed": True}
     checks = {}
@@ -658,7 +658,7 @@ def main():
             env["BW_VRAM_CAP_MB"] = str(args.vram_cap_mb)
         env["BW_CPU_THREADS"] = str(args.cpu_threads)
         env["BW_RAM_CAP_MB"] = str(args.ram_cap_mb)
-        env["BW_GPU_COLD_PCT"] = env.get("BW_GPU_COLD_PCT", "15")
+        env["BW_GPU_COLD_PCT"] = env.get("BW_GPU_COLD_PCT", "0")
         env["LD_LIBRARY_PATH"] = f"/usr/local/cuda/lib64:/usr/lib/wsl/lib:{env.get('LD_LIBRARY_PATH', '')}"
         cmd = [
             f"{ROOT}/engines/blackwell_q4km/blackwell_q4km",
