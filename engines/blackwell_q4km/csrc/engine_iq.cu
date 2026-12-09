@@ -317,8 +317,11 @@ struct Qwen4IQEngine {
     int  cpu_cold_threads        = 24;
     int  gpu_cold_pct            = -1; // -1 = auto (35% when max_slots > 1, else 0%)
     int*         h_cold_topk_ids = nullptr; // [16 * 8]
+    int*         d_cold_topk_ids = nullptr; // mapped device ptr
     float*       h_cold_topk_w   = nullptr; // [16 * 8]
+    float*       d_cold_topk_w   = nullptr; // mapped device ptr
     block_q8_1*  h_cold_x_q8     = nullptr; // [16 * 64]
+    block_q8_1*  d_cold_x_q8     = nullptr; // mapped device ptr
     float*       h_cold_part8    = nullptr; // [16 * 8 * 2048]
     float*       h_cold_packed   = nullptr; // [16 * 8 * 2048]
     float*       d_cold_packed   = nullptr; // [16 * 8 * 2048]
@@ -805,9 +808,12 @@ struct Qwen4IQEngine {
         nvme_cold_pct = (ram_cap_mb <= 15360 && env_vram_cap < 10400) ? 13 : 0;
         if (const char* e = std::getenv("BW_NVME_COLD_PCT")) { int v = atoi(e); if (v >= 0 && v <= 60) nvme_cold_pct = v; }
         if (gpu_cold_pct < 0) gpu_cold_pct = 0;
-        CUDA_CHECK(cudaHostAlloc(&h_cold_topk_ids, 16 * 8 * sizeof(int), cudaHostAllocDefault));
-        CUDA_CHECK(cudaHostAlloc(&h_cold_topk_w,   16 * 8 * sizeof(float), cudaHostAllocDefault));
-        CUDA_CHECK(cudaHostAlloc(&h_cold_x_q8,     16 * 64 * sizeof(block_q8_1), cudaHostAllocDefault));
+        CUDA_CHECK(cudaHostAlloc(&h_cold_topk_ids, 16 * 8 * sizeof(int), cudaHostAllocMapped));
+        CUDA_CHECK(cudaHostGetDevicePointer(&d_cold_topk_ids, h_cold_topk_ids, 0));
+        CUDA_CHECK(cudaHostAlloc(&h_cold_topk_w,   16 * 8 * sizeof(float), cudaHostAllocMapped));
+        CUDA_CHECK(cudaHostGetDevicePointer(&d_cold_topk_w, h_cold_topk_w, 0));
+        CUDA_CHECK(cudaHostAlloc(&h_cold_x_q8,     16 * 64 * sizeof(block_q8_1), cudaHostAllocMapped));
+        CUDA_CHECK(cudaHostGetDevicePointer(&d_cold_x_q8, h_cold_x_q8, 0));
         CUDA_CHECK(cudaHostAlloc(&h_cold_part8,    16 * 8 * 2048 * sizeof(float), cudaHostAllocDefault));
         CUDA_CHECK(cudaHostAlloc(&h_cold_packed,   16 * 8 * 2048 * sizeof(float), cudaHostAllocMapped));
         CUDA_CHECK(cudaHostGetDevicePointer(&d_cold_packed, h_cold_packed, 0));
@@ -2513,9 +2519,7 @@ struct Qwen4IQEngine {
             if (do_cpu_cold) {
                 CUDA_CHECK(cudaEventRecord(ev_stage_done, stream));
                 CUDA_CHECK(cudaStreamWaitEvent(exp_copy_stream, ev_stage_done, 0));
-                CUDA_CHECK(cudaMemcpyAsync(h_cold_x_q8, d_q8_2048, (size_t)B * 64 * sizeof(block_q8_1), cudaMemcpyDeviceToHost, exp_copy_stream));
-                CUDA_CHECK(cudaMemcpyAsync(h_cold_topk_ids, d_topk_ids, (size_t)B * 8 * sizeof(int), cudaMemcpyDeviceToHost, exp_copy_stream));
-                CUDA_CHECK(cudaMemcpyAsync(h_cold_topk_w,   d_topk_w,   (size_t)B * 8 * sizeof(float), cudaMemcpyDeviceToHost, exp_copy_stream));
+                k_mirror_cold_d2h<<<B, 256, 0, exp_copy_stream>>>(d_q8_2048, d_topk_ids, d_topk_w, d_cold_x_q8, d_cold_topk_ids, d_cold_topk_w);
             }
             if (do_prof) { CUDA_CHECK(cudaStreamSynchronize(stream)); double t = now_sec(); prof_router_ms += (t - pt0) * 1e3; pt0 = t; }
 

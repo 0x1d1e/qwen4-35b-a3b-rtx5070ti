@@ -4107,6 +4107,29 @@ __global__ void __launch_bounds__(256) k_scatter_cold_part8(
     dp[tid + 256] = sp[tid + 256];
 }
 
+// Wave 97: Fused 1-kernel zero-copy D2H mirror (replaces 3 cudaMemcpyAsync DMA submissions/layer = 120/step!)
+__global__ void __launch_bounds__(256) k_mirror_cold_d2h(
+    const block_q8_1* __restrict__ src_x_q8,
+    const int*        __restrict__ src_topk_ids,
+    const float*      __restrict__ src_topk_w,
+    block_q8_1*       __restrict__ dst_x_q8,
+    int*              __restrict__ dst_topk_ids,
+    float*            __restrict__ dst_topk_w
+) {
+    int t = blockIdx.x;
+    int tid = threadIdx.x;
+    // 64 * sizeof(block_q8_1) = 64 * 36 = 2304 bytes = 576 uint32_t per token
+    const uint32_t* sx = reinterpret_cast<const uint32_t*>(src_x_q8 + (size_t)t * 64);
+    uint32_t*       dx = reinterpret_cast<uint32_t*>(dst_x_q8 + (size_t)t * 64);
+    dx[tid]       = sx[tid];
+    dx[tid + 256] = sx[tid + 256];
+    if (tid < 64) dx[tid + 512] = sx[tid + 512];
+    if (tid < 8) {
+        dst_topk_ids[t * 8 + tid] = src_topk_ids[t * 8 + tid];
+        dst_topk_w[t * 8 + tid]   = src_topk_w[t * 8 + tid];
+    }
+}
+
 // ============================================================================
 // 12. Dispatch Helpers (clean C++ templates over all 13 GGML quant formats!)
 // ============================================================================
