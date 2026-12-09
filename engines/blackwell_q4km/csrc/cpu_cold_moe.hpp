@@ -178,6 +178,77 @@ static inline void cpu_dot_q4k_2rows_fast(
         out1[0] = hsum_ps_avx(a1) - s1;
         return;
     }
+    // Wave 100: Zero-spill register-resident M==2 fast path (4 YMM accumulators, covers ~85% with M==1!)
+    if (M == 2) {
+        __m256 a00 = _mm256_setzero_ps(), a01 = _mm256_setzero_ps();
+        __m256 a10 = _mm256_setzero_ps(), a11 = _mm256_setzero_ps();
+        float s00_sub = 0.0f, s01_sub = 0.0f, s10_sub = 0.0f, s11_sub = 0.0f;
+        const int8_t *xq0 = xqs[0], *xq1 = xqs[1];
+        const float  *xd0p = xds[0], *xd1p = xds[1];
+        const float  *xs0p = xss[0], *xs1p = xss[1];
+        for (int i = 0; i < nb; ++i) {
+            const float d0 = cpu_fp16_to_f32(w0[i].d), dm0 = cpu_fp16_to_f32(w0[i].dmin);
+            const float d1 = cpu_fp16_to_f32(w1[i].d), dm1 = cpu_fp16_to_f32(w1[i].dmin);
+            for (int chunk = 0; chunk < 4; ++chunk) {
+                uint8_t s00, m00, s01, m01, s10, m10, s11, m11;
+                cpu_get_scale_min_k4(chunk * 2,     w0[i].scales, s00, m00);
+                cpu_get_scale_min_k4(chunk * 2 + 1, w0[i].scales, s01, m01);
+                cpu_get_scale_min_k4(chunk * 2,     w1[i].scales, s10, m10);
+                cpu_get_scale_min_k4(chunk * 2 + 1, w1[i].scales, s11, m11);
+                const float ds00 = d0 * s00, mm00 = dm0 * m00, ds01 = d0 * s01, mm01 = dm0 * m01;
+                const float ds10 = d1 * s10, mm10 = dm1 * m10, ds11 = d1 * s11, mm11 = dm1 * m11;
+                const __m256i qw0 = _mm256_loadu_si256((const __m256i*)(w0[i].qs + chunk * 32));
+                const __m256i qw1 = _mm256_loadu_si256((const __m256i*)(w1[i].qs + chunk * 32));
+                const __m256i ql0 = _mm256_and_si256(qw0, lowMask);
+                const __m256i qh0 = _mm256_and_si256(_mm256_srli_epi16(qw0, 4), lowMask);
+                const __m256i ql1 = _mm256_and_si256(qw1, lowMask);
+                const __m256i qh1 = _mm256_and_si256(_mm256_srli_epi16(qw1, 4), lowMask);
+                const int b0 = i * 8 + chunk * 2;
+                const int b1 = b0 + 1;
+                {
+                    const __m256i xl = _mm256_loadu_si256((const __m256i*)(xq0 + b0 * 32));
+                    const __m256i xh = _mm256_loadu_si256((const __m256i*)(xq0 + b1 * 32));
+                    const float xd0 = xd0p[b0], xs0 = xs0p[b0], xd1 = xd0p[b1], xs1 = xs0p[b1];
+#if defined(__AVXVNNI__)
+                    a00 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_dpbusd_avx_epi32(zero, ql0, xl)), _mm256_set1_ps(ds00 * xd0), a00);
+                    a00 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_dpbusd_avx_epi32(zero, qh0, xh)), _mm256_set1_ps(ds01 * xd1), a00);
+                    a10 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_dpbusd_avx_epi32(zero, ql1, xl)), _mm256_set1_ps(ds10 * xd0), a10);
+                    a10 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_dpbusd_avx_epi32(zero, qh1, xh)), _mm256_set1_ps(ds11 * xd1), a10);
+#else
+                    a00 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_madd_epi16(_mm256_maddubs_epi16(ql0, xl), ones16)), _mm256_set1_ps(ds00 * xd0), a00);
+                    a00 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_madd_epi16(_mm256_maddubs_epi16(qh0, xh), ones16)), _mm256_set1_ps(ds01 * xd1), a00);
+                    a10 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_madd_epi16(_mm256_maddubs_epi16(ql1, xl), ones16)), _mm256_set1_ps(ds10 * xd0), a10);
+                    a10 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_madd_epi16(_mm256_maddubs_epi16(qh1, xh), ones16)), _mm256_set1_ps(ds11 * xd1), a10);
+#endif
+                    s00_sub += mm00 * xs0 + mm01 * xs1;
+                    s10_sub += mm10 * xs0 + mm11 * xs1;
+                }
+                {
+                    const __m256i xl = _mm256_loadu_si256((const __m256i*)(xq1 + b0 * 32));
+                    const __m256i xh = _mm256_loadu_si256((const __m256i*)(xq1 + b1 * 32));
+                    const float xd0 = xd1p[b0], xs0 = xs1p[b0], xd1 = xd1p[b1], xs1 = xs1p[b1];
+#if defined(__AVXVNNI__)
+                    a01 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_dpbusd_avx_epi32(zero, ql0, xl)), _mm256_set1_ps(ds00 * xd0), a01);
+                    a01 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_dpbusd_avx_epi32(zero, qh0, xh)), _mm256_set1_ps(ds01 * xd1), a01);
+                    a11 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_dpbusd_avx_epi32(zero, ql1, xl)), _mm256_set1_ps(ds10 * xd0), a11);
+                    a11 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_dpbusd_avx_epi32(zero, qh1, xh)), _mm256_set1_ps(ds11 * xd1), a11);
+#else
+                    a01 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_madd_epi16(_mm256_maddubs_epi16(ql0, xl), ones16)), _mm256_set1_ps(ds00 * xd0), a01);
+                    a01 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_madd_epi16(_mm256_maddubs_epi16(qh0, xh), ones16)), _mm256_set1_ps(ds01 * xd1), a01);
+                    a11 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_madd_epi16(_mm256_maddubs_epi16(ql1, xl), ones16)), _mm256_set1_ps(ds10 * xd0), a11);
+                    a11 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_madd_epi16(_mm256_maddubs_epi16(qh1, xh), ones16)), _mm256_set1_ps(ds11 * xd1), a11);
+#endif
+                    s01_sub += mm00 * xs0 + mm01 * xs1;
+                    s11_sub += mm10 * xs0 + mm11 * xs1;
+                }
+            }
+        }
+        out0[0] = hsum_ps_avx(a00) - s00_sub;
+        out0[1] = hsum_ps_avx(a01) - s01_sub;
+        out1[0] = hsum_ps_avx(a10) - s10_sub;
+        out1[1] = hsum_ps_avx(a11) - s11_sub;
+        return;
+    }
     __m256 acc0[16], acc1[16];
     float  sub0[16], sub1[16];
     for (int t = 0; t < M; ++t) {
@@ -325,6 +396,9 @@ public:
     alignas(64) std::atomic<uint64_t> job_gen{0};
     alignas(64) std::atomic<int> done_cnt{0};
     alignas(64) std::atomic<int> next_item{0};
+    alignas(64) std::atomic<int> next_item2{0};
+    alignas(64) std::atomic<int> phase1_done{0};
+    alignas(64) std::atomic<int> gu_rem[128];
     alignas(64) std::atomic<bool> shutdown_flag{false};
 
     int n_threads = 0;
@@ -457,15 +531,15 @@ public:
                 if (it >= n_custom_items) break;
                 custom_fn(it, custom_ctx);
             }
-        } else if (mode == 1) {
-            // Row-parallel Gate+Up+SiLU (for small n_groups < n_threads)
-            const int total_gu = n_groups * 512;
-            const int chunk = (total_gu + n_threads - 1) / n_threads;
-            const int beg = tid * chunk;
-            const int end = std::min(total_gu, beg + chunk);
-            for (int idx = beg; idx < end; ++idx) {
-                int g = idx >> 9;
-                int r = idx & 511;
+        } else {
+            // Wave 100: Single-dispatch dynamic tile work-stealing for heterogeneous 8P+4E!
+            // Phase 1: 32-row GU tiles (16 tiles/group) + inline last-tile parallel quantize!
+            const int total_gu_tiles = n_groups * 16;
+            while (true) {
+                int tile = next_item.fetch_add(1, std::memory_order_relaxed);
+                if (tile >= total_gu_tiles) break;
+                int g = tile >> 4;
+                int r0 = (tile & 15) << 5;
                 const auto& grp = groups[g];
                 const int M = grp.count;
                 const int8_t* xqs[16];
@@ -475,28 +549,38 @@ public:
                     int tk = grp.jobs[t].tok;
                     xqs[t] = x_qs[tk]; xds[t] = x_d[tk]; xss[t] = x_s[tk];
                 }
-                if (r + 1 < 512) {
-                    _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + (size_t)(r + 1) * gu_row_bytes), _MM_HINT_T0);
-                    _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + up_off + (size_t)(r + 1) * gu_row_bytes), _MM_HINT_T0);
+                for (int r = r0; r < r0 + 32; ++r) {
+                    if (r + 2 < r0 + 32) {
+                        _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + (size_t)(r + 2) * gu_row_bytes), _MM_HINT_T0);
+                        _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + up_off + (size_t)(r + 2) * gu_row_bytes), _MM_HINT_T0);
+                    }
+                    float gv[16], uv[16];
+                    cpu_dot_q4k_2rows_fast(
+                        reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + (size_t)r * gu_row_bytes),
+                        reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + up_off + (size_t)r * gu_row_bytes),
+                        xqs, xds, xss, M, 8, gv, uv);
+                    for (int t = 0; t < M; ++t) {
+                        gu_act[g][t][r] = (gv[t] / (1.0f + expf(-gv[t]))) * uv[t];
+                    }
                 }
-                float gv[16], uv[16];
-                cpu_dot_q4k_2rows_fast(
-                    reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + (size_t)r * gu_row_bytes),
-                    reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + up_off + (size_t)r * gu_row_bytes),
-                    xqs, xds, xss, M, 8, gv, uv);
-                for (int t = 0; t < M; ++t) {
-                    gu_act[g][t][r] = (gv[t] / (1.0f + expf(-gv[t]))) * uv[t];
+                if (gu_rem[g].fetch_sub(1, std::memory_order_acq_rel) == 1) {
+                    for (int t = 0; t < M; ++t) {
+                        quantize_f32_512_to_q8(gu_act[g][t], inter_qs[g][t], inter_d[g][t], inter_s[g][t]);
+                    }
                 }
             }
-        } else {
-            // Row-parallel Down projection (2-row zero-spill, bit-identical to mode 0!)
-            const int total_dn_pairs = n_groups * 1024;
-            const int chunk = (total_dn_pairs + n_threads - 1) / n_threads;
-            const int beg = tid * chunk;
-            const int end = std::min(total_dn_pairs, beg + chunk);
-            for (int idx = beg; idx < end; ++idx) {
-                int g = idx >> 10;
-                int r = (idx & 1023) << 1;
+            // Fast in-place spin barrier (no second thread-pool wakeup!)
+            phase1_done.fetch_add(1, std::memory_order_release);
+            while (phase1_done.load(std::memory_order_acquire) < n_threads) {
+                _mm_pause();
+            }
+            // Phase 2: 64-pair (128-row) DN tiles (16 tiles/group), dynamic work-stealing across 8P+4E!
+            const int total_dn_tiles = n_groups * 16;
+            while (true) {
+                int tile = next_item2.fetch_add(1, std::memory_order_relaxed);
+                if (tile >= total_dn_tiles) break;
+                int g = tile >> 4;
+                int r0 = (tile & 15) << 7;
                 const auto& grp = groups[g];
                 const int M = grp.count;
                 const int8_t* iqs[16];
@@ -505,20 +589,22 @@ public:
                 for (int t = 0; t < M; ++t) {
                     iqs[t] = inter_qs[g][t]; ids[t] = inter_d[g][t]; iss[t] = inter_s[g][t];
                 }
-                if (r + 2 < 2048) {
-                    _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + dn_off + (size_t)(r + 2) * dn_row_bytes), _MM_HINT_T0);
-                    _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + dn_off + (size_t)(r + 3) * dn_row_bytes), _MM_HINT_T0);
-                }
-                float d0[16], d1[16];
-                cpu_dot_q4k_2rows_fast(
-                    reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + dn_off + (size_t)(r + 0) * dn_row_bytes),
-                    reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + dn_off + (size_t)(r + 1) * dn_row_bytes),
-                    iqs, ids, iss, M, 2, d0, d1);
-                for (int t = 0; t < M; ++t) {
-                    int pi = grp.jobs[t].packed_idx;
-                    float w = grp.jobs[t].weight;
-                    float* dst = h_cold_packed + (size_t)pi * 2048 + r;
-                    dst[0] = d0[t] * w; dst[1] = d1[t] * w;
+                for (int r = r0; r < r0 + 128; r += 2) {
+                    if (r + 4 < r0 + 128) {
+                        _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + dn_off + (size_t)(r + 4) * dn_row_bytes), _MM_HINT_T0);
+                        _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + dn_off + (size_t)(r + 5) * dn_row_bytes), _MM_HINT_T0);
+                    }
+                    float d0[16], d1[16];
+                    cpu_dot_q4k_2rows_fast(
+                        reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + dn_off + (size_t)(r + 0) * dn_row_bytes),
+                        reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + dn_off + (size_t)(r + 1) * dn_row_bytes),
+                        iqs, ids, iss, M, 2, d0, d1);
+                    for (int t = 0; t < M; ++t) {
+                        int pi = grp.jobs[t].packed_idx;
+                        float w = grp.jobs[t].weight;
+                        float* dst = h_cold_packed + (size_t)pi * 2048 + r;
+                        dst[0] = d0[t] * w; dst[1] = d1[t] * w;
+                    }
                 }
             }
         }
@@ -576,15 +662,11 @@ static inline void cpu_eval_cold_q4k_layer(
         // Fused dynamic-stealing per-group path: 1 barrier total per layer, 100% L1-resident!
         pool.dispatch(0);
     } else {
-        // Row-parallel fallback when n_groups < n_threads
+        // Wave 100: Single-dispatch dynamic tile work-stealing + parallel last-tile quantize!
+        for (int g = 0; g < n_groups; ++g) pool.gu_rem[g].store(16, std::memory_order_relaxed);
+        pool.next_item2.store(0, std::memory_order_relaxed);
+        pool.phase1_done.store(0, std::memory_order_relaxed);
         pool.dispatch(1);
-        for (int g = 0; g < n_groups; ++g) {
-            const int M = groups[g].count;
-            for (int t = 0; t < M; ++t) {
-                quantize_f32_512_to_q8(pool.gu_act[g][t], pool.inter_qs[g][t], pool.inter_d[g][t], pool.inter_s[g][t]);
-            }
-        }
-        pool.dispatch(2);
     }
 }
 
