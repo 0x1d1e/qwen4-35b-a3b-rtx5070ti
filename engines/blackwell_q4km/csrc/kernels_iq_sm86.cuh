@@ -1646,7 +1646,10 @@ __global__ void __launch_bounds__(256) k_hc_combine_cvec_norm_q8(
     float cvec_scale,                             // s_l = |d_l| * scale (0.0f if off)
     const float* __restrict__ next_nw,            // [8192] F32 (nullptr to skip norm)
     __nv_bfloat16* __restrict__ next_normed,      // [B, 8192]
-    block_q8_1* __restrict__ next_q8              // [B, 256]
+    block_q8_1* __restrict__ next_q8,             // [B, 256]
+    const float* __restrict__ cold_tok_sum = nullptr, // [B, 2048] mapped zero-copy per-token cold sum
+    uint64_t cold_mask_lo = 0,                        // tokens 0..7 cold slot bitmasks
+    uint64_t cold_mask_hi = 0                         // tokens 8..15 cold slot bitmasks
 ) {
     int b = blockIdx.x;
     int s = blockIdx.y;
@@ -1663,12 +1666,22 @@ __global__ void __launch_bounds__(256) k_hc_combine_cvec_norm_q8(
         uint4 sv = reinterpret_cast<const uint4*>(sh_out + (size_t)b * HIDDEN_SIZE)[tid];
         const __nv_bfloat162* s2 = reinterpret_cast<const __nv_bfloat162*>(&sv);
         float mf[8] = {0,0,0,0,0,0,0,0};
+        uint8_t cmask = (cold_tok_sum != nullptr && b < 16)
+            ? (uint8_t)(((b < 8) ? (cold_mask_lo >> (b * 8)) : (cold_mask_hi >> ((b - 8) * 8))) & 0xFFu)
+            : 0;
         #pragma unroll
         for (int k = 0; k < TOP_K; ++k) {
+            if (cmask & (1u << k)) continue;
             const float4* mp = reinterpret_cast<const float4*>(moe_part8 + ((size_t)b * TOP_K + k) * HIDDEN_SIZE);
             float4 m0 = mp[tid * 2 + 0], m1 = mp[tid * 2 + 1];
             mf[0] += m0.x; mf[1] += m0.y; mf[2] += m0.z; mf[3] += m0.w;
             mf[4] += m1.x; mf[5] += m1.y; mf[6] += m1.z; mf[7] += m1.w;
+        }
+        if (cmask != 0) {
+            const float4* cp = reinterpret_cast<const float4*>(cold_tok_sum + (size_t)b * HIDDEN_SIZE);
+            float4 c0 = cp[tid * 2 + 0], c1 = cp[tid * 2 + 1];
+            mf[0] += c0.x; mf[1] += c0.y; mf[2] += c0.z; mf[3] += c0.w;
+            mf[4] += c1.x; mf[5] += c1.y; mf[6] += c1.z; mf[7] += c1.w;
         }
         #pragma unroll
         for (int j = 0; j < 4; ++j) {

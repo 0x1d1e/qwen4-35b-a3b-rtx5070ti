@@ -534,6 +534,35 @@ static inline void cpu_eval_cold_q4k_layer(
     }
 }
 
+// Wave 98: AVX2 per-token deterministic ascending-slot cold sum (eliminates k_scatter_cold_part8 + 4.4x less PCIe!)
+static inline void cpu_reduce_cold_per_tok(
+    const float* __restrict__ h_cold_part8,
+    float* __restrict__ h_cold_tok_sum,
+    const int tok_cold_pi[16][8],
+    const int tok_cold_cnt[16],
+    int B
+) {
+    for (int t = 0; t < B; ++t) {
+        int cnt = tok_cold_cnt[t];
+        if (cnt <= 0) continue;
+        float* dst = h_cold_tok_sum + (size_t)t * 2048;
+        const float* p0 = h_cold_part8 + (size_t)tok_cold_pi[t][0] * 2048;
+        if (cnt == 1) {
+            memcpy(dst, p0, 2048 * sizeof(float));
+        } else {
+            const float* ptrs[8];
+            for (int c = 1; c < cnt; ++c) ptrs[c] = h_cold_part8 + (size_t)tok_cold_pi[t][c] * 2048;
+            for (int j = 0; j < 2048; j += 8) {
+                __m256 acc = _mm256_loadu_ps(p0 + j);
+                for (int c = 1; c < cnt; ++c) {
+                    acc = _mm256_add_ps(acc, _mm256_loadu_ps(ptrs[c] + j));
+                }
+                _mm256_storeu_ps(dst + j, acc);
+            }
+        }
+    }
+}
+
 static inline void cpu_parallel_for(int n_items, int n_threads, void (*fn)(int, void*), void* ctx) {
     if (n_items <= 0) return;
     if (n_items == 1 || n_threads <= 1) {

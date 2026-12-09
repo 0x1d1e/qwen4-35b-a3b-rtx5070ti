@@ -815,7 +815,7 @@ struct Qwen4IQEngine {
         CUDA_CHECK(cudaHostAlloc(&h_cold_x_q8,     16 * 64 * sizeof(block_q8_1), cudaHostAllocMapped));
         CUDA_CHECK(cudaHostGetDevicePointer(&d_cold_x_q8, h_cold_x_q8, 0));
         CUDA_CHECK(cudaHostAlloc(&h_cold_part8,    16 * 8 * 2048 * sizeof(float), cudaHostAllocDefault));
-        CUDA_CHECK(cudaHostAlloc(&h_cold_packed,   16 * 8 * 2048 * sizeof(float), cudaHostAllocMapped));
+        CUDA_CHECK(cudaHostAlloc(&h_cold_packed,   16 * 2048 * sizeof(float), cudaHostAllocMapped));
         CUDA_CHECK(cudaHostGetDevicePointer(&d_cold_packed, h_cold_packed, 0));
         CUDA_CHECK(cudaHostAlloc(&h_cold_dst_idx,  NUM_LAYERS * 16 * 8 * sizeof(int), cudaHostAllocMapped));
         CUDA_CHECK(cudaHostGetDevicePointer(&d_cold_dst_idx, h_cold_dst_idx, 0));
@@ -2620,12 +2620,15 @@ struct Qwen4IQEngine {
             }
 
             if (do_prof && !do_cpu_cold) { CUDA_CHECK(cudaStreamSynchronize(stream)); double t = now_sec(); prof_gpu_moe_ms += (t - pt0) * 1e3; pt0 = t; }
+            uint64_t cold_mask_lo = 0, cold_mask_hi = 0;
             if (do_cpu_cold) {
                 CUDA_CHECK(cudaStreamSynchronize(exp_copy_stream));
                 double pt_cs = do_prof ? now_sec() : 0.0;
                 if (do_prof) { prof_cold_d2h_ms += (pt_cs - pt0) * 1e3; pt0 = pt_cs; }
                 ColdExpGroup cgroups[128];
                 int n_cg = 0, n_cold = 0;
+                int tok_cold_pi[16][8];
+                int tok_cold_cnt[16] = {};
                 int exp_map[NUM_EXPERTS];
                 memset(exp_map, -1, sizeof(exp_map));
                 uint32_t* lhist  = h_exp_hist.data()  + (size_t)l * NUM_EXPERTS;
@@ -2666,7 +2669,9 @@ struct Qwen4IQEngine {
                             }
                             int c = cgroups[gi].count++;
                             int pi = n_cold++;
-                            h_cold_dst_idx[l * 128 + pi] = t * 8 + sl;
+                            tok_cold_pi[t][tok_cold_cnt[t]++] = pi;
+                            if (t < 8) cold_mask_lo |= (1ULL << (t * 8 + sl));
+                            else       cold_mask_hi |= (1ULL << ((t - 8) * 8 + sl));
                             cgroups[gi].jobs[c] = {t, sl, pi, h_cold_topk_w[t * 8 + sl]};
                         }
                     }
@@ -2686,11 +2691,11 @@ struct Qwen4IQEngine {
                         cgroups, n_cg,
                         reinterpret_cast<const CpuBlockQ8_1*>(h_cold_x_q8), B,
                         lw.gu_row_bytes, lw.up_off, lw.dn_row_bytes, lw.dn_off,
-                        h_cold_packed, cpu_cold_threads
+                        h_cold_part8, cpu_cold_threads
                     );
                     if (do_prof) { double t = now_sec(); prof_cold_avx_ms += (t - pt0) * 1e3; pt0 = t; }
-                    k_scatter_cold_part8<<<n_cold, 256, 0, stream>>>(d_cold_packed, d_cold_dst_idx + l * 128, d_moe_part8);
-                    if (do_prof) { CUDA_CHECK(cudaStreamSynchronize(stream)); double t = now_sec(); prof_cold_h2d_ms += (t - pt0) * 1e3; pt0 = t; }
+                    cpu_reduce_cold_per_tok(h_cold_part8, h_cold_packed, tok_cold_pi, tok_cold_cnt, B);
+                    if (do_prof) { double t = now_sec(); prof_cold_h2d_ms += (t - pt0) * 1e3; pt0 = t; }
                 } else if (do_prof) {
                     CUDA_CHECK(cudaStreamSynchronize(stream)); double t = now_sec(); prof_gpu_moe_ms += (t - pt0) * 1e3; pt0 = t;
                 }
@@ -2709,7 +2714,9 @@ struct Qwen4IQEngine {
             } else {
                 k_hc_combine_cvec_norm_q8<<<dim3(B, 4), 256, 0, stream>>>(
                     d_hyper, nullptr, d_moe_part8, d_sh_out, d_sh_gate_f32, d_inj_w,
-                    cvec_v, cvec_s, next_nw, d_normed, (l + 1 < NUM_LAYERS) ? d_q8_8192 : nullptr);
+                    cvec_v, cvec_s, next_nw, d_normed, (l + 1 < NUM_LAYERS) ? d_q8_8192 : nullptr,
+                    (do_cpu_cold && (cold_mask_lo | cold_mask_hi)) ? d_cold_packed : nullptr,
+                    cold_mask_lo, cold_mask_hi);
             }
             if (do_prof) { CUDA_CHECK(cudaStreamSynchronize(stream)); double t = now_sec(); prof_combine_ms += (t - pt0) * 1e3; pt0 = t; }
         }
