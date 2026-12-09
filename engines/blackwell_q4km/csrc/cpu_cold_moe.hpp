@@ -112,14 +112,14 @@ static inline void cpu_dot_q4k_row_multi_fast(
 }
 
 
-// Wave 67C: 2-Row Zero-Spill FP32-FMA AVX-VNNI Q4_K Microkernel (1 hsum_ps/row instead of 64 hsum_epi32!)
-static inline void cpu_dot_q4k_2rows_fast(
+// Wave 104: Canonical Zero-Spill FP32-FMA AVX-VNNI Q4_K 2-Row Microkernel (single template for M in {1,2,3,4} + generic fallback)
+template <int MT>
+static inline void cpu_dot_q4k_2rows_fixed(
     const CpuBlockQ4K* __restrict__ w0,
     const CpuBlockQ4K* __restrict__ w1,
     const int8_t* const* __restrict__ xqs,
     const float* const* __restrict__ xds,
     const float* const* __restrict__ xss,
-    int M,
     int nb,
     float* __restrict__ out0,
     float* __restrict__ out1
@@ -129,37 +129,44 @@ static inline void cpu_dot_q4k_2rows_fast(
 #if !defined(__AVXVNNI__)
     const __m256i ones16  = _mm256_set1_epi16(1);
 #endif
-    // Wave 99: Zero-spill register-resident M==1 fast path (~70% of cold experts!)
-    if (M == 1) {
-        __m256 a0 = _mm256_setzero_ps();
-        __m256 a1 = _mm256_setzero_ps();
-        float s0 = 0.0f, s1 = 0.0f;
-        const int8_t* xq = xqs[0];
-        const float*  xd = xds[0];
-        const float*  xs = xss[0];
-        for (int i = 0; i < nb; ++i) {
-            const float d0 = cpu_fp16_to_f32(w0[i].d), dm0 = cpu_fp16_to_f32(w0[i].dmin);
-            const float d1 = cpu_fp16_to_f32(w1[i].d), dm1 = cpu_fp16_to_f32(w1[i].dmin);
-            for (int chunk = 0; chunk < 4; ++chunk) {
-                uint8_t s00, m00, s01, m01, s10, m10, s11, m11;
-                cpu_get_scale_min_k4(chunk * 2,     w0[i].scales, s00, m00);
-                cpu_get_scale_min_k4(chunk * 2 + 1, w0[i].scales, s01, m01);
-                cpu_get_scale_min_k4(chunk * 2,     w1[i].scales, s10, m10);
-                cpu_get_scale_min_k4(chunk * 2 + 1, w1[i].scales, s11, m11);
-                const float ds00 = d0 * s00, mm00 = dm0 * m00, ds01 = d0 * s01, mm01 = dm0 * m01;
-                const float ds10 = d1 * s10, mm10 = dm1 * m10, ds11 = d1 * s11, mm11 = dm1 * m11;
-                const __m256i qw0 = _mm256_loadu_si256((const __m256i*)(w0[i].qs + chunk * 32));
-                const __m256i qw1 = _mm256_loadu_si256((const __m256i*)(w1[i].qs + chunk * 32));
-                const __m256i ql0 = _mm256_and_si256(qw0, lowMask);
-                const __m256i qh0 = _mm256_and_si256(_mm256_srli_epi16(qw0, 4), lowMask);
-                const __m256i ql1 = _mm256_and_si256(qw1, lowMask);
-                const __m256i qh1 = _mm256_and_si256(_mm256_srli_epi16(qw1, 4), lowMask);
-                const int b0 = i * 8 + chunk * 2;
-                const int b1 = b0 + 1;
-                const __m256i xl = _mm256_loadu_si256((const __m256i*)(xq + b0 * 32));
-                const __m256i xh = _mm256_loadu_si256((const __m256i*)(xq + b1 * 32));
-                const float xd0 = xd[b0], xs0 = xs[b0];
-                const float xd1 = xd[b1], xs1 = xs[b1];
+    __m256 acc0[MT], acc1[MT];
+    float  sub0[MT], sub1[MT];
+    const int8_t* xqp[MT];
+    const float*  xdp[MT];
+    const float*  xsp[MT];
+    for (int t = 0; t < MT; ++t) {
+        acc0[t] = _mm256_setzero_ps();
+        acc1[t] = _mm256_setzero_ps();
+        sub0[t] = 0.0f;
+        sub1[t] = 0.0f;
+        xqp[t]  = xqs[t];
+        xdp[t]  = xds[t];
+        xsp[t]  = xss[t];
+    }
+    for (int i = 0; i < nb; ++i) {
+        const float d0 = cpu_fp16_to_f32(w0[i].d), dm0 = cpu_fp16_to_f32(w0[i].dmin);
+        const float d1 = cpu_fp16_to_f32(w1[i].d), dm1 = cpu_fp16_to_f32(w1[i].dmin);
+        for (int chunk = 0; chunk < 4; ++chunk) {
+            uint8_t s00, m00, s01, m01, s10, m10, s11, m11;
+            cpu_get_scale_min_k4(chunk * 2,     w0[i].scales, s00, m00);
+            cpu_get_scale_min_k4(chunk * 2 + 1, w0[i].scales, s01, m01);
+            cpu_get_scale_min_k4(chunk * 2,     w1[i].scales, s10, m10);
+            cpu_get_scale_min_k4(chunk * 2 + 1, w1[i].scales, s11, m11);
+            const float ds00 = d0 * s00, mm00 = dm0 * m00, ds01 = d0 * s01, mm01 = dm0 * m01;
+            const float ds10 = d1 * s10, mm10 = dm1 * m10, ds11 = d1 * s11, mm11 = dm1 * m11;
+            const __m256i qw0 = _mm256_loadu_si256((const __m256i*)(w0[i].qs + chunk * 32));
+            const __m256i qw1 = _mm256_loadu_si256((const __m256i*)(w1[i].qs + chunk * 32));
+            const __m256i ql0 = _mm256_and_si256(qw0, lowMask);
+            const __m256i qh0 = _mm256_and_si256(_mm256_srli_epi16(qw0, 4), lowMask);
+            const __m256i ql1 = _mm256_and_si256(qw1, lowMask);
+            const __m256i qh1 = _mm256_and_si256(_mm256_srli_epi16(qw1, 4), lowMask);
+            const int b0 = i * 8 + chunk * 2;
+            const int b1 = b0 + 1;
+            for (int t = 0; t < MT; ++t) {
+                const __m256i xl = _mm256_loadu_si256((const __m256i*)(xqp[t] + b0 * 32));
+                const __m256i xh = _mm256_loadu_si256((const __m256i*)(xqp[t] + b1 * 32));
+                const float xd0 = xdp[t][b0], xs0 = xsp[t][b0];
+                const float xd1 = xdp[t][b1], xs1 = xsp[t][b1];
 #if defined(__AVXVNNI__)
                 __m256i p0l = _mm256_dpbusd_avx_epi32(zero, ql0, xl);
                 __m256i p0h = _mm256_dpbusd_avx_epi32(zero, qh0, xh);
@@ -171,89 +178,44 @@ static inline void cpu_dot_q4k_2rows_fast(
                 __m256i p1l = _mm256_madd_epi16(_mm256_maddubs_epi16(ql1, xl), ones16);
                 __m256i p1h = _mm256_madd_epi16(_mm256_maddubs_epi16(qh1, xh), ones16);
 #endif
-                a0 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(p0l), _mm256_set1_ps(ds00 * xd0), a0);
-                a0 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(p0h), _mm256_set1_ps(ds01 * xd1), a0);
-                a1 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(p1l), _mm256_set1_ps(ds10 * xd0), a1);
-                a1 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(p1h), _mm256_set1_ps(ds11 * xd1), a1);
-                s0 += mm00 * xs0 + mm01 * xs1;
-                s1 += mm10 * xs0 + mm11 * xs1;
+                acc0[t] = _mm256_fmadd_ps(_mm256_cvtepi32_ps(p0l), _mm256_set1_ps(ds00 * xd0), acc0[t]);
+                acc0[t] = _mm256_fmadd_ps(_mm256_cvtepi32_ps(p0h), _mm256_set1_ps(ds01 * xd1), acc0[t]);
+                acc1[t] = _mm256_fmadd_ps(_mm256_cvtepi32_ps(p1l), _mm256_set1_ps(ds10 * xd0), acc1[t]);
+                acc1[t] = _mm256_fmadd_ps(_mm256_cvtepi32_ps(p1h), _mm256_set1_ps(ds11 * xd1), acc1[t]);
+                sub0[t] += mm00 * xs0 + mm01 * xs1;
+                sub1[t] += mm10 * xs0 + mm11 * xs1;
             }
         }
-        out0[0] = hsum_ps_avx(a0) - s0;
-        out1[0] = hsum_ps_avx(a1) - s1;
-        return;
     }
-    // Wave 100: Zero-spill register-resident M==2 fast path (4 YMM accumulators, covers ~85% with M==1!)
-    if (M == 2) {
-        __m256 a00 = _mm256_setzero_ps(), a01 = _mm256_setzero_ps();
-        __m256 a10 = _mm256_setzero_ps(), a11 = _mm256_setzero_ps();
-        float s00_sub = 0.0f, s01_sub = 0.0f, s10_sub = 0.0f, s11_sub = 0.0f;
-        const int8_t *xq0 = xqs[0], *xq1 = xqs[1];
-        const float  *xd0p = xds[0], *xd1p = xds[1];
-        const float  *xs0p = xss[0], *xs1p = xss[1];
-        for (int i = 0; i < nb; ++i) {
-            const float d0 = cpu_fp16_to_f32(w0[i].d), dm0 = cpu_fp16_to_f32(w0[i].dmin);
-            const float d1 = cpu_fp16_to_f32(w1[i].d), dm1 = cpu_fp16_to_f32(w1[i].dmin);
-            for (int chunk = 0; chunk < 4; ++chunk) {
-                uint8_t s00, m00, s01, m01, s10, m10, s11, m11;
-                cpu_get_scale_min_k4(chunk * 2,     w0[i].scales, s00, m00);
-                cpu_get_scale_min_k4(chunk * 2 + 1, w0[i].scales, s01, m01);
-                cpu_get_scale_min_k4(chunk * 2,     w1[i].scales, s10, m10);
-                cpu_get_scale_min_k4(chunk * 2 + 1, w1[i].scales, s11, m11);
-                const float ds00 = d0 * s00, mm00 = dm0 * m00, ds01 = d0 * s01, mm01 = dm0 * m01;
-                const float ds10 = d1 * s10, mm10 = dm1 * m10, ds11 = d1 * s11, mm11 = dm1 * m11;
-                const __m256i qw0 = _mm256_loadu_si256((const __m256i*)(w0[i].qs + chunk * 32));
-                const __m256i qw1 = _mm256_loadu_si256((const __m256i*)(w1[i].qs + chunk * 32));
-                const __m256i ql0 = _mm256_and_si256(qw0, lowMask);
-                const __m256i qh0 = _mm256_and_si256(_mm256_srli_epi16(qw0, 4), lowMask);
-                const __m256i ql1 = _mm256_and_si256(qw1, lowMask);
-                const __m256i qh1 = _mm256_and_si256(_mm256_srli_epi16(qw1, 4), lowMask);
-                const int b0 = i * 8 + chunk * 2;
-                const int b1 = b0 + 1;
-                {
-                    const __m256i xl = _mm256_loadu_si256((const __m256i*)(xq0 + b0 * 32));
-                    const __m256i xh = _mm256_loadu_si256((const __m256i*)(xq0 + b1 * 32));
-                    const float xd0 = xd0p[b0], xs0 = xs0p[b0], xd1 = xd0p[b1], xs1 = xs0p[b1];
-#if defined(__AVXVNNI__)
-                    a00 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_dpbusd_avx_epi32(zero, ql0, xl)), _mm256_set1_ps(ds00 * xd0), a00);
-                    a00 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_dpbusd_avx_epi32(zero, qh0, xh)), _mm256_set1_ps(ds01 * xd1), a00);
-                    a10 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_dpbusd_avx_epi32(zero, ql1, xl)), _mm256_set1_ps(ds10 * xd0), a10);
-                    a10 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_dpbusd_avx_epi32(zero, qh1, xh)), _mm256_set1_ps(ds11 * xd1), a10);
-#else
-                    a00 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_madd_epi16(_mm256_maddubs_epi16(ql0, xl), ones16)), _mm256_set1_ps(ds00 * xd0), a00);
-                    a00 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_madd_epi16(_mm256_maddubs_epi16(qh0, xh), ones16)), _mm256_set1_ps(ds01 * xd1), a00);
-                    a10 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_madd_epi16(_mm256_maddubs_epi16(ql1, xl), ones16)), _mm256_set1_ps(ds10 * xd0), a10);
-                    a10 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_madd_epi16(_mm256_maddubs_epi16(qh1, xh), ones16)), _mm256_set1_ps(ds11 * xd1), a10);
-#endif
-                    s00_sub += mm00 * xs0 + mm01 * xs1;
-                    s10_sub += mm10 * xs0 + mm11 * xs1;
-                }
-                {
-                    const __m256i xl = _mm256_loadu_si256((const __m256i*)(xq1 + b0 * 32));
-                    const __m256i xh = _mm256_loadu_si256((const __m256i*)(xq1 + b1 * 32));
-                    const float xd0 = xd1p[b0], xs0 = xs1p[b0], xd1 = xd1p[b1], xs1 = xs1p[b1];
-#if defined(__AVXVNNI__)
-                    a01 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_dpbusd_avx_epi32(zero, ql0, xl)), _mm256_set1_ps(ds00 * xd0), a01);
-                    a01 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_dpbusd_avx_epi32(zero, qh0, xh)), _mm256_set1_ps(ds01 * xd1), a01);
-                    a11 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_dpbusd_avx_epi32(zero, ql1, xl)), _mm256_set1_ps(ds10 * xd0), a11);
-                    a11 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_dpbusd_avx_epi32(zero, qh1, xh)), _mm256_set1_ps(ds11 * xd1), a11);
-#else
-                    a01 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_madd_epi16(_mm256_maddubs_epi16(ql0, xl), ones16)), _mm256_set1_ps(ds00 * xd0), a01);
-                    a01 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_madd_epi16(_mm256_maddubs_epi16(qh0, xh), ones16)), _mm256_set1_ps(ds01 * xd1), a01);
-                    a11 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_madd_epi16(_mm256_maddubs_epi16(ql1, xl), ones16)), _mm256_set1_ps(ds10 * xd0), a11);
-                    a11 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_madd_epi16(_mm256_maddubs_epi16(qh1, xh), ones16)), _mm256_set1_ps(ds11 * xd1), a11);
-#endif
-                    s01_sub += mm00 * xs0 + mm01 * xs1;
-                    s11_sub += mm10 * xs0 + mm11 * xs1;
-                }
-            }
-        }
-        out0[0] = hsum_ps_avx(a00) - s00_sub;
-        out0[1] = hsum_ps_avx(a01) - s01_sub;
-        out1[0] = hsum_ps_avx(a10) - s10_sub;
-        out1[1] = hsum_ps_avx(a11) - s11_sub;
-        return;
+    for (int t = 0; t < MT; ++t) {
+        out0[t] = hsum_ps_avx(acc0[t]) - sub0[t];
+        out1[t] = hsum_ps_avx(acc1[t]) - sub1[t];
     }
+}
+
+static inline void cpu_dot_q4k_2rows_fast(
+    const CpuBlockQ4K* __restrict__ w0,
+    const CpuBlockQ4K* __restrict__ w1,
+    const int8_t* const* __restrict__ xqs,
+    const float* const* __restrict__ xds,
+    const float* const* __restrict__ xss,
+    int M,
+    int nb,
+    float* __restrict__ out0,
+    float* __restrict__ out1
+) {
+    switch (M) {
+        case 1: cpu_dot_q4k_2rows_fixed<1>(w0, w1, xqs, xds, xss, nb, out0, out1); return;
+        case 2: cpu_dot_q4k_2rows_fixed<2>(w0, w1, xqs, xds, xss, nb, out0, out1); return;
+        case 3: cpu_dot_q4k_2rows_fixed<3>(w0, w1, xqs, xds, xss, nb, out0, out1); return;
+        case 4: cpu_dot_q4k_2rows_fixed<4>(w0, w1, xqs, xds, xss, nb, out0, out1); return;
+        default: break;
+    }
+    const __m256i lowMask = _mm256_set1_epi8(0x0F);
+    const __m256i zero    = _mm256_setzero_si256();
+#if !defined(__AVXVNNI__)
+    const __m256i ones16  = _mm256_set1_epi16(1);
+#endif
     __m256 acc0[16], acc1[16];
     float  sub0[16], sub1[16];
     for (int t = 0; t < M; ++t) {
@@ -262,28 +224,23 @@ static inline void cpu_dot_q4k_2rows_fast(
         sub0[t] = 0.0f;
         sub1[t] = 0.0f;
     }
-
     for (int i = 0; i < nb; ++i) {
         const float d0 = cpu_fp16_to_f32(w0[i].d), dm0 = cpu_fp16_to_f32(w0[i].dmin);
         const float d1 = cpu_fp16_to_f32(w1[i].d), dm1 = cpu_fp16_to_f32(w1[i].dmin);
-
         for (int chunk = 0; chunk < 4; ++chunk) {
             uint8_t s00, m00, s01, m01, s10, m10, s11, m11;
             cpu_get_scale_min_k4(chunk * 2,     w0[i].scales, s00, m00);
             cpu_get_scale_min_k4(chunk * 2 + 1, w0[i].scales, s01, m01);
             cpu_get_scale_min_k4(chunk * 2,     w1[i].scales, s10, m10);
             cpu_get_scale_min_k4(chunk * 2 + 1, w1[i].scales, s11, m11);
-
             const float ds00 = d0 * s00, mm00 = dm0 * m00, ds01 = d0 * s01, mm01 = dm0 * m01;
             const float ds10 = d1 * s10, mm10 = dm1 * m10, ds11 = d1 * s11, mm11 = dm1 * m11;
-
             const __m256i qw0 = _mm256_loadu_si256((const __m256i*)(w0[i].qs + chunk * 32));
             const __m256i qw1 = _mm256_loadu_si256((const __m256i*)(w1[i].qs + chunk * 32));
             const __m256i ql0 = _mm256_and_si256(qw0, lowMask);
             const __m256i qh0 = _mm256_and_si256(_mm256_srli_epi16(qw0, 4), lowMask);
             const __m256i ql1 = _mm256_and_si256(qw1, lowMask);
             const __m256i qh1 = _mm256_and_si256(_mm256_srli_epi16(qw1, 4), lowMask);
-
             const int b0 = i * 8 + chunk * 2;
             const int b1 = b0 + 1;
             for (int t = 0; t < M; ++t) {
@@ -508,7 +465,8 @@ public:
     alignas(64) std::atomic<int> done_cnt{0};
     alignas(64) std::atomic<int> next_item{0};
     alignas(64) std::atomic<int> next_item2{0};
-    alignas(64) std::atomic<int> phase1_done{0};
+    alignas(64) std::atomic<int> dn_ready_idx{0};
+    alignas(64) std::atomic<int> dn_ready_groups[128];
     alignas(64) std::atomic<int> gu_rem[128];
     alignas(64) std::atomic<bool> shutdown_flag{false};
 
@@ -839,19 +797,20 @@ public:
                     for (int t = 0; t < M; ++t) {
                         quantize_f32_512_to_q8(gu_act[g][t], inter_qs[g][t], inter_d[g][t], inter_s[g][t]);
                     }
+                    int slot = dn_ready_idx.fetch_add(1, std::memory_order_relaxed);
+                    dn_ready_groups[slot].store(g, std::memory_order_release);
                 }
             }
-            // Fast in-place spin barrier (no second thread-pool wakeup!)
-            phase1_done.fetch_add(1, std::memory_order_release);
-            while (phase1_done.load(std::memory_order_acquire) < n_threads) {
-                _mm_pause();
-            }
-            // Phase 2: 64-pair (128-row) DN tiles (16 tiles/group), dynamic work-stealing across 8P+4E!
+            // Wave 104: Zero-barrier pipelined Phase-2 work-stealing (P-cores start DN on ready groups while E-cores finish GU!)
             const int total_dn_tiles = n_groups * 16;
             while (true) {
                 int tile = next_item2.fetch_add(1, std::memory_order_relaxed);
                 if (tile >= total_dn_tiles) break;
-                int g = tile >> 4;
+                const int slot = tile >> 4;
+                int g;
+                while ((g = dn_ready_groups[slot].load(std::memory_order_acquire)) < 0) {
+                    _mm_pause();
+                }
                 int r0 = (tile & 15) << 7;
                 const auto& grp = groups[g];
                 const int M = grp.count;
@@ -955,10 +914,13 @@ static inline void cpu_eval_cold_q4k_layer(
         // Fused dynamic-stealing per-group path: 1 barrier total per layer, 100% L1-resident!
         pool.dispatch(0);
     } else {
-        // Wave 100: Single-dispatch dynamic tile work-stealing + parallel last-tile quantize!
-        for (int g = 0; g < n_groups; ++g) pool.gu_rem[g].store(16, std::memory_order_relaxed);
+        // Wave 104: Zero-barrier pipelined dynamic tile work-stealing + parallel last-tile quantize!
+        for (int g = 0; g < n_groups; ++g) {
+            pool.gu_rem[g].store(16, std::memory_order_relaxed);
+            pool.dn_ready_groups[g].store(-1, std::memory_order_relaxed);
+        }
         pool.next_item2.store(0, std::memory_order_relaxed);
-        pool.phase1_done.store(0, std::memory_order_relaxed);
+        pool.dn_ready_idx.store(0, std::memory_order_relaxed);
         pool.dispatch(1);
     }
 }
