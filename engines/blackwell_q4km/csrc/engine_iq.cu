@@ -2131,7 +2131,7 @@ struct Qwen4IQEngine {
     }
 
     // Wave 77: Per-step zero-D2H async MRU staging into idle-slab d_exp_stage (~196 slots)
-    void promote_hot_cold_to_stage_async(int max_promos = 8) {
+    void promote_hot_cold_to_stage_async(int max_promos = 16) {
         if (stage_promo_q.empty() || !stage_cache_active || stage_cache_slots.empty() || !use_stage_decode_cache) {
             stage_promo_q.clear();
             return;
@@ -2149,8 +2149,22 @@ struct Qwen4IQEngine {
             int l = le.first, e = le.second;
             auto& lw = layers[l];
             if (lw.in_vram[e] || lw.is_nvme[e] || stage_slot_of[l * NUM_EXPERTS + e] >= 0) continue;
-            int si = (int)(stage_rr % (size_t)cap_slots);
-            stage_rr++;
+            uint32_t cand_sc = h_exp_short[(size_t)l * NUM_EXPERTS + e] + h_exp_hist[(size_t)l * NUM_EXPERTS + e];
+            int si = -1;
+            uint32_t min_sc = UINT32_MAX;
+            for (int k = 0; k < cap_slots; ++k) {
+                const auto& csl = stage_cache_slots[k];
+                if (csl.off + lw.blob_bytes > exp_stage_cap) continue;
+                uint32_t sc = (csl.layer < 0 || layers[csl.layer].in_vram[csl.exp])
+                    ? 0u
+                    : (h_exp_short[(size_t)csl.layer * NUM_EXPERTS + csl.exp] + h_exp_hist[(size_t)csl.layer * NUM_EXPERTS + csl.exp]);
+                if (sc < min_sc) {
+                    min_sc = sc;
+                    si = k;
+                    if (min_sc == 0) break;
+                }
+            }
+            if (si < 0 || min_sc >= cand_sc) break;
             auto& sl = stage_cache_slots[si];
             if (sl.off + lw.blob_bytes > exp_stage_cap) continue;
             if (sl.layer >= 0) {
@@ -2752,7 +2766,7 @@ struct Qwen4IQEngine {
             std::sort(cands.begin(), cands.end(), [](const SwapCand& a, const SwapCand& b) {
                 return a.gain > b.gain;
             });
-            constexpr int MAX_GLOBAL_SWAPS = 8;
+            constexpr int MAX_GLOBAL_SWAPS = 24;
             int n_swaps = std::min((int)cands.size(), MAX_GLOBAL_SWAPS);
             size_t need_cap = (size_t)n_swaps * max_bsz;
             if (need_cap > swap_bounce_cap) {
@@ -3484,10 +3498,10 @@ struct Qwen4IQEngine {
                 rf_cassign[used_B] += step_cold_assign;
                 rf_tassign[used_B] += step_tot_assign;
             }
-            if ((steps == 16 || (steps & 63) == 0) && use_dynamic_residency && use_cpu_cold_moe && vram_experts < total_experts) {
-                rebalance_experts_online(3);
+            if ((steps == 8 || (steps & 31) == 0) && use_dynamic_residency && use_cpu_cold_moe && vram_experts < total_experts) {
+                rebalance_experts_online(4);
             } else if (use_dynamic_residency && use_cpu_cold_moe && vram_experts < total_experts && !stage_promo_q.empty()) {
-                promote_hot_cold_to_stage_async(8);
+                promote_hot_cold_to_stage_async(16);
             }
             if (cold_adaptive && !got_lookup && used_vt > 0) {
                 float step_ms = (float)((now_sec() - step_t0) * 1e3);
