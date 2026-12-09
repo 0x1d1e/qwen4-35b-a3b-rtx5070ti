@@ -13,10 +13,6 @@ static inline float cpu_fp16_to_f32(uint16_t h) {
     return _cvtsh_ss(h);
 }
 
-static inline uint16_t cpu_f32_to_fp16(float f) {
-    return _cvtss_sh(f, _MM_FROUND_TO_NEAREST_INT);
-}
-
 static inline void cpu_get_scale_min_k4(int j, const uint8_t* q, uint8_t& d, uint8_t& m) {
     if (j < 4) {
         d = q[j] & 63;
@@ -45,10 +41,12 @@ static inline int hsum_epi32_avx(__m256i v) {
     return _mm_cvtsi128_si32(lo);
 }
 
-// Exact Q4_K dot product using Intel i7-14700F AVX-VNNI (vpdpbusd) against M (1..16) Q8_1 tokens!
-static inline void cpu_dot_q4k_row_multi(
+// Fast Q4_K dot product using Intel i7-14700F AVX-VNNI (vpdpbusd) with pre-unpacked float x_d/x_s!
+static inline void cpu_dot_q4k_row_multi_fast(
     const CpuBlockQ4K* __restrict__ w,
-    const CpuBlockQ8_1* const* __restrict__ xs,
+    const int8_t* const* __restrict__ xqs,   // [M] -> [nb*8 * 32] contiguous int8
+    const float* const* __restrict__ xds,    // [M] -> [nb*8] float d
+    const float* const* __restrict__ xss,    // [M] -> [nb*8] float s
     int M,
     int nb,
     float* __restrict__ out
@@ -77,11 +75,11 @@ static inline void cpu_dot_q4k_row_multi(
             const __m256i ql = _mm256_and_si256(qw, lowMask);
             const __m256i qh = _mm256_and_si256(_mm256_srli_epi16(qw, 4), lowMask);
 
+            const int b0 = i * 8 + chunk * 2;
+            const int b1 = b0 + 1;
             for (int t = 0; t < M; ++t) {
-                const CpuBlockQ8_1& bx0 = xs[t][i * 8 + chunk * 2];
-                const CpuBlockQ8_1& bx1 = xs[t][i * 8 + chunk * 2 + 1];
-                __m256i xl = _mm256_loadu_si256((const __m256i*)bx0.qs);
-                __m256i xh = _mm256_loadu_si256((const __m256i*)bx1.qs);
+                __m256i xl = _mm256_loadu_si256((const __m256i*)(xqs[t] + b0 * 32));
+                __m256i xh = _mm256_loadu_si256((const __m256i*)(xqs[t] + b1 * 32));
 #if defined(__AVXVNNI__)
                 __m256i s0 = _mm256_dpbusd_avx_epi32(zero, ql, xl);
                 __m256i s1 = _mm256_dpbusd_avx_epi32(zero, qh, xh);
@@ -91,11 +89,8 @@ static inline void cpu_dot_q4k_row_multi(
 #endif
                 int sumi0 = hsum_epi32_avx(s0);
                 int sumi1 = hsum_epi32_avx(s1);
-
-                float xd0 = cpu_fp16_to_f32(bx0.d), xs0 = cpu_fp16_to_f32(bx0.s);
-                float xd1 = cpu_fp16_to_f32(bx1.d), xs1 = cpu_fp16_to_f32(bx1.s);
-                out[t] += (d_sc0 * xd0 * (float)sumi0 - d_m0 * xs0)
-                        + (d_sc1 * xd1 * (float)sumi1 - d_m1 * xs1);
+                out[t] += (d_sc0 * xds[t][b0] * (float)sumi0 - d_m0 * xss[t][b0])
+                        + (d_sc1 * xds[t][b1] * (float)sumi1 - d_m1 * xss[t][b1]);
             }
         }
     }
@@ -104,6 +99,7 @@ static inline void cpu_dot_q4k_row_multi(
 struct ColdSlotJob {
     int tok;
     int slot;
+    int packed_idx; // direct index into h_cold_packed (zero post-memcpy!)
     float weight;
 };
 
@@ -117,15 +113,30 @@ struct ColdExpGroup {
 // Single fused OpenMP parallel region for ALL cold experts in layer l!
 static inline void cpu_eval_cold_q4k_layer(
     const ColdExpGroup* groups, int n_groups,
-    const CpuBlockQ8_1* h_x_q8, // [B, 64]
+    const CpuBlockQ8_1* h_x_q8, int B, // [B, 64]
     size_t gu_row_bytes, size_t up_off,
     size_t dn_row_bytes, size_t dn_off,
-    float* h_part8, // [B * 8, 2048]
-    int n_threads = 16
+    float* h_cold_packed, // [n_cold, 2048]
+    int n_threads = 24
 ) {
     if (n_groups <= 0) return;
-    static CpuBlockQ8_1 inter_q8[128][16][16]; // [group][M<=16][16 blocks of 32 = 512]
-    static float        gu_act[128][16][512];
+    alignas(64) static int8_t  x_qs[16][64 * 32];
+    alignas(64) static float   x_d[16][64];
+    alignas(64) static float   x_s[16][64];
+    alignas(64) static int8_t  inter_qs[128][16][16 * 32];
+    alignas(64) static float   inter_d[128][16][16];
+    alignas(64) static float   inter_s[128][16][16];
+    alignas(64) static float   gu_act[128][16][512];
+
+    // Pre-unpack input Q8_1 once per layer (16 * 64 = 1024 tiny blocks -> ~2 us!)
+    for (int t = 0; t < B; ++t) {
+        for (int b = 0; b < 64; ++b) {
+            const auto& blk = h_x_q8[t * 64 + b];
+            x_d[t][b] = cpu_fp16_to_f32(blk.d);
+            x_s[t][b] = cpu_fp16_to_f32(blk.s);
+            memcpy(x_qs[t] + b * 32, blk.qs, 32);
+        }
+    }
 
     const int total_gu = n_groups * 512;
     const int total_dn = n_groups * 2048;
@@ -139,19 +150,28 @@ static inline void cpu_eval_cold_q4k_layer(
             int r = idx & 511;
             const auto& grp = groups[g];
             const int M = grp.count;
-            const CpuBlockQ8_1* xs[16];
-            for (int t = 0; t < M; ++t) xs[t] = h_x_q8 + grp.jobs[t].tok * 64;
+            const int8_t* xqs[16];
+            const float*  xds[16];
+            const float*  xss[16];
+            for (int t = 0; t < M; ++t) {
+                int tk = grp.jobs[t].tok;
+                xqs[t] = x_qs[tk]; xds[t] = x_d[tk]; xss[t] = x_s[tk];
+            }
+            if (r + 1 < 512) {
+                _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + (size_t)(r + 1) * gu_row_bytes), _MM_HINT_T0);
+                _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + up_off + (size_t)(r + 1) * gu_row_bytes), _MM_HINT_T0);
+            }
             float gv[16], uv[16];
-            cpu_dot_q4k_row_multi(reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + (size_t)r * gu_row_bytes), xs, M, 8, gv);
-            cpu_dot_q4k_row_multi(reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + up_off + (size_t)r * gu_row_bytes), xs, M, 8, uv);
+            cpu_dot_q4k_row_multi_fast(reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + (size_t)r * gu_row_bytes), xqs, xds, xss, M, 8, gv);
+            cpu_dot_q4k_row_multi_fast(reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + up_off + (size_t)r * gu_row_bytes), xqs, xds, xss, M, 8, uv);
             for (int t = 0; t < M; ++t) {
                 float s = gv[t] / (1.0f + expf(-gv[t]));
                 gu_act[g][t][r] = s * uv[t];
             }
         }
 
-        // 2. Parallel Q8_1 quantization of intermediate [n_groups, M, 16]
-        #pragma omp for schedule(static)
+        // 2. Parallel Q8_1 quantization of intermediate [n_groups, M, 16] (direct float d/s!)
+        #pragma omp for schedule(dynamic, 1)
         for (int g = 0; g < n_groups; ++g) {
             const int M = groups[g].count;
             for (int t = 0; t < M; ++t) {
@@ -159,36 +179,46 @@ static inline void cpu_eval_cold_q4k_layer(
                     const float* src = gu_act[g][t] + b * 32;
                     float amax = 0.0f;
                     for (int j = 0; j < 32; ++j) { float a = fabsf(src[j]); if (a > amax) amax = a; }
-                    float d = amax / 127.0f;
-                    float inv_d = (d > 0.0f) ? (127.0f / amax) : 0.0f;
+                    float d = amax * (1.0f / 127.0f);
+                    float inv_d = (amax > 0.0f) ? (127.0f / amax) : 0.0f;
                     int sumq = 0;
+                    int8_t* dst = inter_qs[g][t] + b * 32;
                     for (int j = 0; j < 32; ++j) {
                         int q = (int)lrintf(src[j] * inv_d);
                         if (q > 127) q = 127;
-                        if (q < -127) q = -127;
-                        inter_q8[g][t][b].qs[j] = (int8_t)q;
+                        else if (q < -127) q = -127;
+                        dst[j] = (int8_t)q;
                         sumq += q;
                     }
-                    inter_q8[g][t][b].d = cpu_f32_to_fp16(d);
-                    inter_q8[g][t][b].s = cpu_f32_to_fp16((float)sumq * d);
+                    inter_d[g][t][b] = d;
+                    inter_s[g][t][b] = (float)sumq * d;
                 }
             }
         }
 
-        // 3. Down projection across all cold groups in one parallel sweep
+        // 3. Down projection directly into h_cold_packed (zero post-memcpy!)
         #pragma omp for schedule(static)
         for (int idx = 0; idx < total_dn; ++idx) {
             int g = idx >> 11;
             int r = idx & 2047;
             const auto& grp = groups[g];
             const int M = grp.count;
-            const CpuBlockQ8_1* ixs[16];
-            for (int t = 0; t < M; ++t) ixs[t] = inter_q8[g][t];
-            float dv[16];
-            cpu_dot_q4k_row_multi(reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + dn_off + (size_t)r * dn_row_bytes), ixs, M, 2, dv);
+            const int8_t* iqs[16];
+            const float*  ids[16];
+            const float*  iss[16];
             for (int t = 0; t < M; ++t) {
-                int out_idx = grp.jobs[t].tok * 8 + grp.jobs[t].slot;
-                h_part8[(size_t)out_idx * 2048 + r] = dv[t] * grp.jobs[t].weight;
+                iqs[t] = inter_qs[g][t];
+                ids[t] = inter_d[g][t];
+                iss[t] = inter_s[g][t];
+            }
+            if (r + 2 < 2048) {
+                _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + dn_off + (size_t)(r + 2) * dn_row_bytes), _MM_HINT_T0);
+            }
+            float dv[16];
+            cpu_dot_q4k_row_multi_fast(reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + dn_off + (size_t)r * dn_row_bytes), iqs, ids, iss, M, 2, dv);
+            for (int t = 0; t < M; ++t) {
+                int pi = grp.jobs[t].packed_idx;
+                h_cold_packed[(size_t)pi * 2048 + r] = dv[t] * grp.jobs[t].weight;
             }
         }
     }

@@ -38,6 +38,17 @@ Receipt: [`benchmarks/wave61_protocol_v2_115g.json`](benchmarks/wave61_protocol_
 | `TOOL_CALLING` | 1 | 512 | **67.8 tok/s** | 156.6 tok/s | 3.11 | **JSON 3/3 PASS** |
 | `AGENTIC_REAL` | 4 turns | 512/turn | **41.8 → 45.0 → 49.0 → 51.4 tok/s** | 130.1 → 819.7 | 2.35–2.54 | — |
 
+## Verified Wave 62: 10-Concurrent-User Continuous Batching (`--serve-batch --max-slots 10`)
+
+Receipt: [`benchmarks/wave62_batch10_concurrent.json`](benchmarks/wave62_batch10_concurrent.json) (`131,072` shared INT4 KV pool = `13,104` tok/slot, `24T` AVX-VNNI cold MoE, pre-unpacked FP32 scales, direct packed scatter, **32/32 0-DIFF parity**).
+
+| Mode / VRAM Cap | VRAM Used (`%` of 15.89 GiB) | Hot Experts | Aggregate Decode | Per-User (10×) | Step Latency | Parity |
+|---|---:|---:|---:|---:|---:|---|
+| Wave 61 Serial Queue (`B=1` DFlash2, `11800` MiB) | 10.95 GiB (68.8%) | 3,643 | 58.8 tok/s | 5.9 tok/s | — | 0-DIFF |
+| **Wave 62 Batch-10 (`BW_VRAM_CAP_MB=10240`)** | **9.88 GiB (62.2%)** | 2,718 | **118.5 tok/s** | **11.8 tok/s** | 84.40 ms | **32/32** |
+| **Wave 62 Batch-10 (`BW_VRAM_CAP_MB=11800`)** | **11.40 GiB (71.7%)** | 3,643 | **156.1 tok/s** | **15.6 tok/s** | 64.06 ms | **32/32** |
+| **Wave 62 Batch-10 (`BW_VRAM_CAP_MB=12288`)** | **11.88 GiB (74.8%)** | 3,932 | **199.7 tok/s** | **20.0 tok/s** | **50.08 ms** | **32/32** |
+
 ## Run & Benchmark
 
 ```bash

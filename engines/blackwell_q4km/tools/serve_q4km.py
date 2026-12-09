@@ -24,6 +24,7 @@ import shlex
 import signal
 import subprocess
 import sys
+import queue
 import threading
 import time
 import uuid
@@ -361,14 +362,55 @@ class IncrementalDecoder:
 
 
 class EngineWorker:
-    """Thread-safe manager around the persistent `--serve-stdin` CUDA engine process."""
+    """Thread-safe manager around `--serve-stdin` or concurrent `--serve-batch` CUDA engine."""
 
     def __init__(self, cmd: List[str], default_mode: str = "hybrid"):
         self.cmd = cmd
         self.default_mode = default_mode
+        self.batch_mode = "--serve-batch" in cmd
         self.proc: Optional[subprocess.Popen[str]] = None
         self.lock = threading.Lock()
+        self._q_lock = threading.Lock()
+        self._queues: Dict[str, "queue.Queue[Tuple[str, Any]]"] = {}
         self.start()
+
+    def _batch_reader_loop(self) -> None:
+        assert self.proc is not None and self.proc.stdout is not None
+        for line in self.proc.stdout:
+            s = line.strip()
+            if not s:
+                continue
+            parts = s.split()
+            tag = parts[0]
+            if tag == "TOK" and len(parts) >= 3:
+                rid, tid = parts[1], int(parts[2])
+                with self._q_lock:
+                    q = self._queues.get(rid)
+                if q is not None:
+                    q.put(("tokens", [tid]))
+            elif tag == "DONE" and len(parts) >= 2:
+                rid = parts[1]
+                stats = {
+                    "completion_tokens": int(parts[2]) if len(parts) > 2 else 0,
+                    "prefill_tps": float(parts[3]) if len(parts) > 3 else 0.0,
+                    "decode_tps": float(parts[4]) if len(parts) > 4 else 0.0,
+                    "avg_accept": 1.0,
+                }
+                with self._q_lock:
+                    q = self._queues.pop(rid, None)
+                if q is not None:
+                    q.put(("done", stats))
+            elif tag == "ERR" and len(parts) >= 2:
+                rid = parts[1]
+                msg = " ".join(parts[2:]) if len(parts) > 2 else "engine error"
+                with self._q_lock:
+                    q = self._queues.pop(rid, None)
+                if q is not None:
+                    q.put(("err", msg))
+        with self._q_lock:
+            for q in self._queues.values():
+                q.put(("err", "Engine process exited unexpectedly"))
+            self._queues.clear()
 
     def start(self) -> None:
         self.stop()
@@ -388,8 +430,10 @@ class EngineWorker:
                 rc = self.proc.wait()
                 raise RuntimeError(f"Engine exited before READY (rc={rc})")
             s = line.strip()
-            if s == "READY":
-                print("[serve] Engine READY (weights resident in VRAM).", flush=True)
+            if s == "READY" or s.startswith("READY "):
+                print(f"[serve] Engine {s} (batch_mode={self.batch_mode}).", flush=True)
+                if self.batch_mode:
+                    threading.Thread(target=self._batch_reader_loop, daemon=True).start()
                 return
             if s:
                 print(f"[engine] {s}", flush=True)
@@ -412,15 +456,30 @@ class EngineWorker:
         stop_ids: List[int],
         mode: Optional[str] = None,
     ) -> Iterable[Tuple[str, Any]]:
-        """
-        Yield ('tokens', [id, ...]) as each speculative verify step completes,
-        ending with ('done', stats_dict) or raising RuntimeError on ERR.
-        """
-        use_mode = mode or self.default_mode
         stops_csv = ",".join(str(x) for x in stop_ids) if stop_ids else "-"
         prompt_csv = ",".join(str(x) for x in prompt_ids)
-        req_line = f"GEN {use_mode} {max_new} {stops_csv} {prompt_csv}\n"
+        if self.batch_mode:
+            rid = uuid.uuid4().hex[:12]
+            q: "queue.Queue[Tuple[str, Any]]" = queue.Queue()
+            with self._q_lock:
+                self._queues[rid] = q
+            req_line = f"ADD {rid} {max_new} {stops_csv} {prompt_csv}\n"
+            with self.lock:
+                if self.proc is None or self.proc.poll() is not None:
+                    self.start()
+                assert self.proc is not None and self.proc.stdin is not None
+                self.proc.stdin.write(req_line)
+                self.proc.stdin.flush()
+            while True:
+                ev, payload = q.get()
+                if ev == "err":
+                    raise ValueError(str(payload))
+                yield (ev, payload)
+                if ev == "done":
+                    return
 
+        use_mode = mode or self.default_mode
+        req_line = f"GEN {use_mode} {max_new} {stops_csv} {prompt_csv}\n"
         with self.lock:
             if self.proc is None or self.proc.poll() is not None:
                 self.start()

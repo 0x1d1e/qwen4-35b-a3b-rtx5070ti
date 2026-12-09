@@ -1,0 +1,71 @@
+{
+  "schema": "qwen4.concurrent_batch.v1",
+  "timestamp_utc": "2026-12-09T02:38:32.424050+00:00",
+  "model": "Qwen4-35B-A3B-Cyber-Q4_K_M.gguf",
+  "revision": "2632aa1e9d49e6f005868d53ce26115cf102750d",
+  "frozen_ctx_pool": 131072,
+  "max_slots": 10,
+  "slot_max_seq": 13104,
+  "kv_mode": "int4",
+  "cpu_cold_threads": 24,
+  "gpu_cold_pct": 0,
+  "results": [
+    {
+      "vram_cap_mb": 12288,
+      "vram_used_gib": 11.88,
+      "vram_pct": 74.8,
+      "vram_experts": 3932,
+      "total_experts": 10240,
+      "concurrent_users": 10,
+      "agg_dec_tps": 199.7,
+      "per_user_tps": 20.0,
+      "step_ms": 50.08,
+      "parity": "32/32"
+    },
+    {
+      "vram_cap_mb": 11800,
+      "vram_used_gib": 11.4,
+      "vram_pct": 71.7,
+      "vram_experts": 3643,
+      "total_experts": 10240,
+      "concurrent_users": 10,
+      "agg_dec_tps": 156.1,
+      "per_user_tps": 15.6,
+      "step_ms": 64.06,
+      "parity": "32/32"
+    },
+    {
+      "vram_cap_mb": 10240,
+      "vram_used_gib": 9.88,
+      "vram_pct": 62.2,
+      "vram_experts": 2718,
+      "total_experts": 10240,
+      "concurrent_users": 10,
+      "agg_dec_tps": 118.5,
+      "per_user_tps": 11.8,
+      "step_ms": 84.4,
+      "parity": "32/32"
+    }
+  ],
+  "ablations": {
+    "serial_wave61_b1_dflash2_11800mb": {
+      "agg_dec_tps": 58.8,
+      "per_user_tps_at_10": 5.9
+    },
+    "batch10_gpu_uva_only_11800mb": {
+      "agg_dec_tps": 89.1,
+      "per_user_tps": 8.9,
+      "step_ms": 112.25
+    },
+    "batch10_tripath_25pct_gpu_12288mb": {
+      "agg_dec_tps": 156.8,
+      "per_user_tps": 15.7,
+      "step_ms": 63.79
+    },
+    "batch10_tripath_35pct_gpu_12288mb": {
+      "agg_dec_tps": 137.4,
+      "per_user_tps": 13.7,
+      "step_ms": 72.8
+    }
+  }
+}

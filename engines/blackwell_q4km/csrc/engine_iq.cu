@@ -28,6 +28,10 @@
 #include <fstream>
 #include <iostream>
 #include <sstream>
+#include <thread>
+#include <mutex>
+#include <deque>
+#include <atomic>
 #ifdef _WIN32
 #define fseeko _fseeki64
 #define ftello _ftelli64
@@ -290,11 +294,28 @@ struct Qwen4IQEngine {
     bool use_async_pf_stage      = true;
     bool use_dynamic_residency   = true;
     bool use_cpu_cold_moe        = true;
-    int  cpu_cold_threads        = 16;
+    int  cpu_cold_threads        = 24;
+    int  gpu_cold_pct            = -1; // -1 = auto (35% when max_slots > 1, else 0%)
     int*         h_cold_topk_ids = nullptr; // [16 * 8]
     float*       h_cold_topk_w   = nullptr; // [16 * 8]
     block_q8_1*  h_cold_x_q8     = nullptr; // [16 * 64]
     float*       h_cold_part8    = nullptr; // [16 * 8 * 2048]
+    float*       h_cold_packed   = nullptr; // [16 * 8 * 2048]
+    float*       d_cold_packed   = nullptr; // [16 * 8 * 2048]
+    int*         h_cold_dst_idx  = nullptr; // [16 * 8]
+    int*         d_cold_dst_idx  = nullptr; // [16 * 8]
+
+    // Wave 62: Multi-user continuous batching slots
+    int max_slots = 1;
+    int slot_max_seq = 131072;
+    int cur_kv_base = 0;
+    int64_t*       d_ple_prev_all = nullptr;
+    __nv_bfloat16* d_ple_conv_state_all = nullptr;
+    float*         d_gdn_state_all[30]{};
+    float*         d_gdn_conv_state_all[30]{};
+    int*           d_batch_slots   = nullptr; // [16]
+    int*           d_batch_pos     = nullptr; // [16]
+    int*           d_batch_kv_base = nullptr; // [16]
     size_t dyn_residency_steps   = 0;
     uint8_t* h_embed_uva    = nullptr; // zero-copy UVA pinned RAM for token_embd on <=16GB GPUs
     const __nv_bfloat16* d_embed = nullptr;
@@ -650,15 +671,25 @@ struct Qwen4IQEngine {
         CUDA_CHECK(cudaStreamCreateWithFlags(&exp_copy_stream, cudaStreamNonBlocking));
         CUDA_CHECK(cudaEventCreateWithFlags(&ev_stage_done, cudaEventDisableTiming));
         CUDA_CHECK(cudaEventCreateWithFlags(&ev_moe_done, cudaEventDisableTiming));
+        if (max_slots > 1) use_async_pf_stage = false;
         if (const char* e = std::getenv("BW_ASYNC_PF_STAGE")) use_async_pf_stage = (atoi(e) != 0);
         if (const char* e = std::getenv("BW_DYNAMIC_RESIDENCY")) use_dynamic_residency = (atoi(e) != 0);
         if (const char* e = std::getenv("BW_VERIFY_T")) { int v = atoi(e); if (v >= 2 && v <= 8) df_verify_T = v; }
         if (const char* e = std::getenv("BW_CPU_COLD_MOE")) use_cpu_cold_moe = (atoi(e) != 0);
         if (const char* e = std::getenv("BW_CPU_THREADS")) { int v = atoi(e); if (v >= 1 && v <= 28) cpu_cold_threads = v; }
+        if (const char* e = std::getenv("BW_GPU_COLD_PCT")) { int v = atoi(e); if (v >= 0 && v <= 100) gpu_cold_pct = v; }
+        if (gpu_cold_pct < 0) gpu_cold_pct = 0;
         CUDA_CHECK(cudaHostAlloc(&h_cold_topk_ids, 16 * 8 * sizeof(int), cudaHostAllocDefault));
         CUDA_CHECK(cudaHostAlloc(&h_cold_topk_w,   16 * 8 * sizeof(float), cudaHostAllocDefault));
         CUDA_CHECK(cudaHostAlloc(&h_cold_x_q8,     16 * 64 * sizeof(block_q8_1), cudaHostAllocDefault));
         CUDA_CHECK(cudaHostAlloc(&h_cold_part8,    16 * 8 * 2048 * sizeof(float), cudaHostAllocDefault));
+        CUDA_CHECK(cudaHostAlloc(&h_cold_packed,   16 * 8 * 2048 * sizeof(float), cudaHostAllocDefault));
+        CUDA_CHECK(cudaHostAlloc(&h_cold_dst_idx,  16 * 8 * sizeof(int), cudaHostAllocDefault));
+        CUDA_CHECK(cudaMalloc(&d_cold_packed,      16 * 8 * 2048 * sizeof(float)));
+        CUDA_CHECK(cudaMalloc(&d_cold_dst_idx,     16 * 8 * sizeof(int)));
+        CUDA_CHECK(cudaMalloc(&d_batch_slots,      16 * sizeof(int)));
+        CUDA_CHECK(cudaMalloc(&d_batch_pos,        16 * sizeof(int)));
+        CUDA_CHECK(cudaMalloc(&d_batch_kv_base,    16 * sizeof(int)));
         CUBLAS_CHECK(cublasCreate(&cublas_h));
         CUBLAS_CHECK(cublasSetStream(cublas_h, stream));
         CUDA_CHECK(cudaMalloc(&d_cublas_ws, 4ULL << 20));
@@ -689,6 +720,7 @@ struct Qwen4IQEngine {
         else                                   pf_chunk = 256;
         if (const char* e = std::getenv("QWEN4_PF_CHUNK")) { int v = atoi(e); if (v >= 64 && v <= 2048) pf_chunk = v; }
         if (const char* e = std::getenv("QWEN4_MAX_VERIFY_T")) { int v = atoi(e); if (v >= 8 && v <= 128) max_verify_T = v; }
+        if (max_slots > max_verify_T) max_verify_T = max_slots;
         bool make_df_lm_q4 = (!dflash_path.empty() && eff_total_b >= (18ULL << 30));
 
         // 1. Partition dense tensors: raw vs coalesced 16x32 s8tc_packed!
@@ -1155,8 +1187,21 @@ struct Qwen4IQEngine {
             CUDA_CHECK(cudaMalloc(&layers[l].d_exp_ptrs_staged, NUM_EXPERTS * sizeof(uint8_t*)));
             CUDA_CHECK(cudaMemcpy(layers[l].d_exp_ptrs_staged, layers[l].h_ptrs_staged.data(), NUM_EXPERTS * sizeof(uint8_t*), cudaMemcpyHostToDevice));
             std::array<const uint8_t*, NUM_EXPERTS> gpu_only{};
+            int cold_seen = 0, cold_total = 0;
+            for (int e = 0; e < NUM_EXPERTS; ++e) if (!layers[l].in_vram[e]) cold_total++;
+            int gpu_uva_quota = (cold_total * gpu_cold_pct) / 100;
+            // Assign warmest cold experts (by profile order) to GPU PCIe+L2 Tier 2, rest to CPU AVX-VNNI Tier 3!
+            std::array<bool, NUM_EXPERTS> is_gpu_uva{};
+            if (gpu_uva_quota > 0) {
+                for (const auto& le : order) {
+                    if (le.first == l && !layers[l].in_vram[le.second]) {
+                        if (cold_seen < gpu_uva_quota) is_gpu_uva[le.second] = true;
+                        cold_seen++;
+                    }
+                }
+            }
             for (int e = 0; e < NUM_EXPERTS; ++e) {
-                if (layers[l].in_vram[e]) {
+                if (layers[l].in_vram[e] || is_gpu_uva[e]) {
                     gpu_only[e] = layers[l].h_ptrs[e];
                     layers[l].h_cold_host_ptrs[e] = nullptr;
                 } else {
@@ -1202,11 +1247,16 @@ struct Qwen4IQEngine {
     }
 
     void allocate_states_and_scratch(bool enable_wy) {
-        CUDA_CHECK(cudaMalloc(&d_ple_prev, 2 * sizeof(int64_t)));
-        CUDA_CHECK(cudaMalloc(&d_ple_conv_state, 9 * HC_DIM * sizeof(__nv_bfloat16)));
+        slot_max_seq = (max_slots > 1) ? ((max_seq / max_slots) & ~15) : max_seq;
+        CUDA_CHECK(cudaMalloc(&d_ple_prev_all, (size_t)max_slots * 2 * sizeof(int64_t)));
+        CUDA_CHECK(cudaMalloc(&d_ple_conv_state_all, (size_t)max_slots * 9 * HC_DIM * sizeof(__nv_bfloat16)));
+        d_ple_prev = d_ple_prev_all;
+        d_ple_conv_state = d_ple_conv_state_all;
         for (int i = 0; i < 30; ++i) {
-            CUDA_CHECK(cudaMalloc(&d_gdn_state[i],     32 * 128 * 128 * sizeof(float)));
-            CUDA_CHECK(cudaMalloc(&d_gdn_conv_state[i], 3 * GDN_QKV_DIM * sizeof(float)));
+            CUDA_CHECK(cudaMalloc(&d_gdn_state_all[i],      (size_t)max_slots * 32ULL * 128ULL * 128ULL * sizeof(float)));
+            CUDA_CHECK(cudaMalloc(&d_gdn_conv_state_all[i], (size_t)max_slots * 3ULL * GDN_QKV_DIM * sizeof(float)));
+            d_gdn_state[i] = d_gdn_state_all[i];
+            d_gdn_conv_state[i] = d_gdn_conv_state_all[i];
             CUDA_CHECK(cudaMalloc(&d_gdn_preconv[i],    (size_t)max_verify_T * GDN_QKV_DIM * sizeof(float)));
             CUDA_CHECK(cudaMalloc(&d_gdn_ba_save[i],    (size_t)max_verify_T * 64 * sizeof(float)));
             CUDA_CHECK(cudaMalloc(&d_gdn_qkvz_save[i],  (size_t)max_verify_T * 12288 * sizeof(__nv_bfloat16)));
@@ -1398,10 +1448,68 @@ struct Qwen4IQEngine {
         CUDA_CHECK(cudaStreamSynchronize(stream));
     }
 
+    void bind_slot(int slot) {
+        d_ple_prev       = d_ple_prev_all + (size_t)slot * 2;
+        d_ple_conv_state = d_ple_conv_state_all + (size_t)slot * 9 * HC_DIM;
+        for (int i = 0; i < 30; ++i) {
+            d_gdn_state[i]      = d_gdn_state_all[i] + (size_t)slot * (32ULL * 128ULL * 128ULL);
+            d_gdn_conv_state[i] = d_gdn_conv_state_all[i] + (size_t)slot * (3ULL * GDN_QKV_DIM);
+        }
+        cur_kv_base = slot * slot_max_seq;
+    }
+
+    void reset_slot(int slot) {
+        bind_slot(slot);
+        int64_t eos2[2] = {PLE_EOS_ID, PLE_EOS_ID};
+        CUDA_CHECK(cudaMemcpyAsync(d_ple_prev, eos2, sizeof(eos2), cudaMemcpyHostToDevice, stream));
+        CUDA_CHECK(cudaMemsetAsync(d_ple_conv_state, 0, 9 * HC_DIM * sizeof(__nv_bfloat16), stream));
+        for (int i = 0; i < 30; ++i) {
+            CUDA_CHECK(cudaMemsetAsync(d_gdn_state[i], 0, 32ULL * 128ULL * 128ULL * sizeof(float), stream));
+            CUDA_CHECK(cudaMemsetAsync(d_gdn_conv_state[i], 0, 3ULL * GDN_QKV_DIM * sizeof(float), stream));
+        }
+        CUDA_CHECK(cudaStreamSynchronize(stream));
+    }
+
+    // Prefill a prompt into a specific slot (0..max_slots-1) and return its first generated token!
+    int64_t prefill_slot(int slot, const std::vector<int64_t>& prompt_ids, int& out_pos, double& pf_sec) {
+        reset_slot(slot);
+        auto t0 = std::chrono::high_resolution_clock::now();
+        int n = (int)prompt_ids.size();
+        int pos = 0;
+        for (int off = 0; off < n; off += pf_chunk) {
+            int B = std::min(pf_chunk, n - off);
+            bool is_last = (off + B == n);
+            CUDA_CHECK(cudaMemcpyAsync(d_tok_ids, prompt_ids.data() + off, (size_t)B * sizeof(int64_t), cudaMemcpyHostToDevice, stream));
+            forward_target_body(B, false, false, nullptr, pos, is_last, false);
+            pos += B;
+        }
+        int64_t first_tok = 0;
+        CUDA_CHECK(cudaMemcpyAsync(&first_tok, d_out_ids, sizeof(int64_t), cudaMemcpyDeviceToHost, stream));
+        CUDA_CHECK(cudaStreamSynchronize(stream));
+        auto t1 = std::chrono::high_resolution_clock::now();
+        pf_sec = std::chrono::duration<double>(t1 - t0).count();
+        out_pos = pos;
+        cur_kv_base = 0;
+        return first_tok;
+    }
+
+    // Lockstep Continuous Batched Decode for B (1..max_slots) concurrent users!
+    void forward_batch_decode(int B, const int* h_slots, const int64_t* h_toks, const int* h_pos, int64_t* h_out_toks) {
+        int h_kv_base[16];
+        for (int b = 0; b < B; ++b) h_kv_base[b] = h_slots[b] * slot_max_seq;
+        CUDA_CHECK(cudaMemcpyAsync(d_tok_ids,       h_toks,    (size_t)B * sizeof(int64_t), cudaMemcpyHostToDevice, stream));
+        CUDA_CHECK(cudaMemcpyAsync(d_batch_slots,   h_slots,   (size_t)B * sizeof(int),     cudaMemcpyHostToDevice, stream));
+        CUDA_CHECK(cudaMemcpyAsync(d_batch_pos,     h_pos,     (size_t)B * sizeof(int),     cudaMemcpyHostToDevice, stream));
+        CUDA_CHECK(cudaMemcpyAsync(d_batch_kv_base, h_kv_base, (size_t)B * sizeof(int),     cudaMemcpyHostToDevice, stream));
+        forward_target_body(B, false, false, nullptr, 0, true, true);
+        CUDA_CHECK(cudaMemcpyAsync(h_out_toks, d_out_ids, (size_t)B * sizeof(int64_t), cudaMemcpyDeviceToHost, stream));
+        CUDA_CHECK(cudaStreamSynchronize(stream));
+    }
+
     // ========================================================================
-    // Core Target Forward Pass (B=1, B=8 verify, or B<=256 prefill!)
+    // Core Target Forward Pass (B=1, B=8 verify, B<=256 prefill, or B<=16 multi-slot!)
     // ========================================================================
-    void forward_target_body(int B, bool is_verify, bool use_sparse, const int* pos_ptr, int pos_imm, bool run_lm_head) {
+    void forward_target_body(int B, bool is_verify, bool use_sparse, const int* pos_ptr, int pos_imm, bool run_lm_head, bool is_multi_slot = false) {
         // Exact verify path (is_verify || B <= 64) guarantees 100% 0-DIFF across T=1, 8, 16, 32, 64, 128!
         // Prefill path (!is_verify && B > 64) uses 114-TFLOPS FP16-TC cuBLAS + Chunk-64 WY + 64-tok INT8-TC MoE!
         bool exact_path    = (is_verify || B <= 64);
@@ -1448,17 +1556,28 @@ struct Qwen4IQEngine {
 
             // Layer 1 PLE (BEFORE layer 1's attn_hyper_connection!)
             if (l == 1) {
-                k_ple_iq4_nl_lookup<<<dim3(B, 16), 128, 0, stream>>>(
-                    d_tok_ids, d_ple_prev, d_ple_mult, d_ple_offs, d_ple_vsz, d_ple_tbl, d_ple_emb);
+                if (is_multi_slot) {
+                    k_ple_iq4_nl_lookup_batch<<<dim3(B, 16), 128, 0, stream>>>(
+                        d_tok_ids, d_batch_slots, d_ple_prev_all, d_ple_mult, d_ple_offs, d_ple_vsz, d_ple_tbl, d_ple_emb);
+                } else {
+                    k_ple_iq4_nl_lookup<<<dim3(B, 16), 128, 0, stream>>>(
+                        d_tok_ids, d_ple_prev, d_ple_mult, d_ple_offs, d_ple_vsz, d_ple_tbl, d_ple_emb);
+                }
                 matmul_iq(w_ple_key, d_ple_emb, nullptr, d_ple_k, B, false, false, exact_path);
                 matmul_iq(w_ple_val, d_ple_emb, nullptr, d_ple_v, B, false, false, exact_path);
                 k_grouped_rmsnorm_2048_iq<<<dim3(B, 4), 256, 0, stream>>>(d_ple_k, w_ple_nk, d_ple_kn, nullptr);
                 k_grouped_rmsnorm_2048_iq<<<dim3(B, 4), 256, 0, stream>>>(d_hyper, w_ple_nq, d_ple_qn, nullptr);
                 k_ple_gate_streams_iq<<<dim3(B, 4), 256, 0, stream>>>(d_ple_kn, d_ple_qn, d_ple_v, w_ple_nc, d_ple_gv, d_ple_gvn);
-                k_ple_dilated_conv_add_iq<<<32, 256, 0, stream>>>(
-                    d_hyper, d_ple_gv, d_ple_gvn, w_ple_conv, d_ple_conv_state, B, is_verify ? 0 : B);
-                if (!is_verify) {
-                    k_ple_prev_commit_iq<<<1, 32, 0, stream>>>(d_ple_prev, d_tok_ids, B);
+                if (is_multi_slot) {
+                    k_ple_dilated_conv_add_batch<<<dim3(32, B), 256, 0, stream>>>(
+                        d_hyper, d_ple_gv, d_ple_gvn, w_ple_conv, d_ple_conv_state_all, d_batch_slots);
+                    k_ple_prev_commit_batch<<<1, 32, 0, stream>>>(d_ple_prev_all, d_batch_slots, d_tok_ids, B);
+                } else {
+                    k_ple_dilated_conv_add_iq<<<32, 256, 0, stream>>>(
+                        d_hyper, d_ple_gv, d_ple_gvn, w_ple_conv, d_ple_conv_state, B, is_verify ? 0 : B);
+                    if (!is_verify) {
+                        k_ple_prev_commit_iq<<<1, 32, 0, stream>>>(d_ple_prev, d_tok_ids, B);
+                    }
                 }
                 // Re-norm hyper after PLE residual add before Layer 1 attn HC!
                 k_grouped_rmsnorm_2048_iq<<<dim3(B, 4), 256, 0, stream>>>(d_hyper, lw.ahc_norm, d_normed, need_dense_q8 ? d_q8_8192 : nullptr);
@@ -1496,6 +1615,12 @@ struct Qwen4IQEngine {
                     k_pf_gdn_wy_state_and_out_iq<<<dim3(32, 4), 256, 0, stream>>>(
                         d_wy_W, d_wy_U, d_wy_Q, d_wy_K, d_wy_Mqk, d_wy_Glast,
                         d_gdn_state[gi], d_gdn_state[gi], d_gdn_core, B, C_pad, n_ch);
+                } else if (is_multi_slot) {
+                    k_gdn_conv1d_silu_batch_iq<<<dim3(64, B), 128, 0, stream>>>(
+                        qkvz_buf, lw.gdn_conv, d_gdn_conv_state_all[gi], d_batch_slots);
+                    k_gdn_recurrence_batch_iq<<<dim3(32, 16, B), 128, 0, stream>>>(
+                        qkvz_buf, ba_buf, lw.gdn_neg_A, lw.gdn_dt_bias,
+                        d_gdn_state_all[gi], d_batch_slots, d_gdn_core);
                 } else {
                     k_gdn_conv1d_silu_fast_iq<<<64, 128, 0, stream>>>(
                         qkvz_buf, lw.gdn_conv, d_gdn_conv_state[gi],
@@ -1534,8 +1659,11 @@ struct Qwen4IQEngine {
                     d_k_cache[qi], d_v_cache[qi], d_k_scales[qi], d_v_scales[qi],
                     d_idx_k_grp[qi], d_idx_k_sc[qi],
                     is_verify ? d_idx_raw_save[qi] : nullptr,
-                    pos_ptr, pos_imm, kv_mode);
-                if (!is_verify) {
+                    pos_ptr, pos_imm, kv_mode,
+                    is_multi_slot ? d_batch_pos : nullptr,
+                    is_multi_slot ? d_batch_kv_base : nullptr,
+                    is_multi_slot ? 0 : cur_kv_base);
+                if (!is_verify && !is_multi_slot && cur_kv_base == 0) {
                     k_qsa_idx_tail_commit<<<1, 128, 0, stream>>>(
                         d_idx_tail[qi], d_idx_qk, 640, 512, pos_ptr, pos_imm, B);
                 }
@@ -1572,7 +1700,7 @@ struct Qwen4IQEngine {
 
                 // Wave 4.5: Keep n_splits=16 across ALL verify sizes (T=1/8/16/32/64) for 100% 0-DIFF parity!
                 int n_splits = (is_verify || B == 1) ? 16 : 1;
-                if (!is_verify && B >= 64) {
+                if (!is_verify && B >= 64 && !is_multi_slot && cur_kv_base == 0) {
                     // Wave 4: GQA-8 FP16-TC Attention (3.23x faster prefill QSA across BF16/INT8/INT4 KV!)
                     if (kv_mode == 0) {
                         k_qsa_gqa8_f16tc_iq<0><<<dim3(B, 2, n_splits), 128, 0, stream>>>(
@@ -1591,15 +1719,24 @@ struct Qwen4IQEngine {
                     if (kv_mode == 0) {
                         k_qsa_splitkv_gqa8_iq<0><<<dim3(B, 2, n_splits), 256, 0, stream>>>(
                             d_q_rot, d_k_cache[qi], d_v_cache[qi], nullptr, nullptr, topk_arg,
-                            d_part_O, d_part_m, d_part_l, pos_ptr, pos_imm, n_splits);
+                            d_part_O, d_part_m, d_part_l, pos_ptr, pos_imm, n_splits,
+                            is_multi_slot ? d_batch_pos : nullptr,
+                            is_multi_slot ? d_batch_kv_base : nullptr,
+                            is_multi_slot ? 0 : cur_kv_base);
                     } else if (kv_mode == 1) {
                         k_qsa_splitkv_gqa8_iq<1><<<dim3(B, 2, n_splits), 256, 0, stream>>>(
                             d_q_rot, d_k_cache[qi], d_v_cache[qi], d_k_scales[qi], d_v_scales[qi], topk_arg,
-                            d_part_O, d_part_m, d_part_l, pos_ptr, pos_imm, n_splits);
+                            d_part_O, d_part_m, d_part_l, pos_ptr, pos_imm, n_splits,
+                            is_multi_slot ? d_batch_pos : nullptr,
+                            is_multi_slot ? d_batch_kv_base : nullptr,
+                            is_multi_slot ? 0 : cur_kv_base);
                     } else {
                         k_qsa_splitkv_gqa8_iq<2><<<dim3(B, 2, n_splits), 256, 0, stream>>>(
                             d_q_rot, d_k_cache[qi], d_v_cache[qi], d_k_scales[qi], d_v_scales[qi], topk_arg,
-                            d_part_O, d_part_m, d_part_l, pos_ptr, pos_imm, n_splits);
+                            d_part_O, d_part_m, d_part_l, pos_ptr, pos_imm, n_splits,
+                            is_multi_slot ? d_batch_pos : nullptr,
+                            is_multi_slot ? d_batch_kv_base : nullptr,
+                            is_multi_slot ? 0 : cur_kv_base);
                     }
                 }
                 k_qsa_splitkv_stage2_gate_q8<<<dim3(B, 16), 256, 0, stream>>>(
@@ -1723,13 +1860,13 @@ struct Qwen4IQEngine {
             if (do_cpu_cold) {
                 CUDA_CHECK(cudaStreamSynchronize(exp_copy_stream));
                 ColdExpGroup cgroups[128];
-                int n_cg = 0;
+                int n_cg = 0, n_cold = 0;
                 int exp_map[NUM_EXPERTS];
                 memset(exp_map, -1, sizeof(exp_map));
                 for (int t = 0; t < B; ++t) {
                     for (int sl = 0; sl < 8; ++sl) {
                         int eid = h_cold_topk_ids[t * 8 + sl];
-                        if (!lw.in_vram[eid]) {
+                        if (lw.h_cold_host_ptrs[eid] != nullptr) {
                             int gi = exp_map[eid];
                             if (gi < 0) {
                                 gi = n_cg++;
@@ -1739,26 +1876,22 @@ struct Qwen4IQEngine {
                                 cgroups[gi].count = 0;
                             }
                             int c = cgroups[gi].count++;
-                            cgroups[gi].jobs[c] = {t, sl, h_cold_topk_w[t * 8 + sl]};
+                            int pi = n_cold++;
+                            h_cold_dst_idx[pi] = t * 8 + sl;
+                            cgroups[gi].jobs[c] = {t, sl, pi, h_cold_topk_w[t * 8 + sl]};
                         }
                     }
                 }
                 if (n_cg > 0) {
                     cpu_eval_cold_q4k_layer(
                         cgroups, n_cg,
-                        reinterpret_cast<const CpuBlockQ8_1*>(h_cold_x_q8),
+                        reinterpret_cast<const CpuBlockQ8_1*>(h_cold_x_q8), B,
                         lw.gu_row_bytes, lw.up_off, lw.dn_row_bytes, lw.dn_off,
-                        h_cold_part8, cpu_cold_threads
+                        h_cold_packed, cpu_cold_threads
                     );
-                    for (int gi = 0; gi < n_cg; ++gi) {
-                        for (int c = 0; c < cgroups[gi].count; ++c) {
-                            int idx = cgroups[gi].jobs[c].tok * 8 + cgroups[gi].jobs[c].slot;
-                            CUDA_CHECK(cudaMemcpyAsync(
-                                d_moe_part8 + (size_t)idx * 2048,
-                                h_cold_part8 + (size_t)idx * 2048,
-                                2048 * sizeof(float), cudaMemcpyHostToDevice, stream));
-                        }
-                    }
+                    CUDA_CHECK(cudaMemcpyAsync(d_cold_dst_idx, h_cold_dst_idx, (size_t)n_cold * sizeof(int), cudaMemcpyHostToDevice, stream));
+                    CUDA_CHECK(cudaMemcpyAsync(d_cold_packed, h_cold_packed, (size_t)n_cold * 2048 * sizeof(float), cudaMemcpyHostToDevice, stream));
+                    k_scatter_cold_part8<<<n_cold, 256, 0, stream>>>(d_cold_packed, d_cold_dst_idx, d_moe_part8);
                 }
             }
 
@@ -1781,7 +1914,7 @@ struct Qwen4IQEngine {
 
         // Final Output HC Collapse (all B tokens on verify, or last 1 token on prefill/T=1!)
         if (run_lm_head) {
-            int lm_B = is_verify ? B : 1;
+            int lm_B = (is_verify || is_multi_slot) ? B : 1;
             const __nv_bfloat16* norm_src = d_normed + (size_t)(B - lm_B) * HC_DIM;
             launch_output_hc_and_lmhead(norm_src, lm_B);
         }
@@ -2453,6 +2586,9 @@ int main(int argc, char** argv) {
     bool profile_step = false;
     bool no_wy = false;
     bool serve_stdin = false;
+    bool serve_batch = false;
+    int max_slots = 1;
+    int bench_batch = 0;
 
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
@@ -2468,6 +2604,9 @@ int main(int argc, char** argv) {
         else if (a == "--profile-step")    profile_step = true;
         else if (a == "--no-wy")           no_wy        = true;
         else if (a == "--serve-stdin")     serve_stdin  = true;
+        else if (a == "--serve-batch")     serve_batch  = true;
+        else if (a == "--max-slots")       max_slots    = std::max(1, std::min(16, std::stoi(next())));
+        else if (a == "--bench-batch")     bench_batch  = std::max(1, std::min(16, std::stoi(next())));
         else if (a == "--mode")            mode         = next();
         else if (a == "--ids")             ids_str      = next();
         else if (a == "--ids-list")        ids_list_str = next();
@@ -2488,6 +2627,9 @@ int main(int argc, char** argv) {
     }
 
     Qwen4IQEngine eng;
+    if (bench_batch > max_slots) max_slots = bench_batch;
+    if (serve_batch && max_slots < 2) max_slots = 10;
+    eng.max_slots = max_slots;
     eng.df_vocab_limit = df_vocab;
     eng.disable_wy = no_wy;
     eng.init(model_path, ple_path, dflash_path, cvec_path, exp_prof, max_seq, kv_mode, vram_res, force_vram, cvec_scale);
@@ -2495,6 +2637,186 @@ int main(int argc, char** argv) {
     if (profile_step) eng.profile_step_latency();
 
     auto stop_ids = parse_i64_csv(stop_str);
+
+    if (bench_batch > 0) {
+        int B = bench_batch;
+        auto base_prompt = parse_i64_csv(ids_str);
+        // Distinct prompts per concurrent user (append user-specific token variation)
+        std::vector<std::vector<int64_t>> user_prompts(B, base_prompt);
+        for (int u = 1; u < B; ++u) user_prompts[u].push_back(220 + u);
+        // 1. Verify exact 0-DIFF parity of slot 0 against solo B=1 decode (32 tokens)
+        double pf0 = 0.0, dec0 = 0.0;
+        eng.bind_slot(0);
+        auto solo_out = eng.generate_nospec(user_prompts[0], std::min(32, max_new), stop_ids, pf0, dec0, false);
+
+        // 2. Prefill all B concurrent users into slots 0..B-1
+        std::vector<int> slots(B), pos(B);
+        std::vector<int64_t> cur_toks(B), next_toks(B);
+        std::vector<std::vector<int64_t>> batch_outs(B);
+        double total_pf_s = 0.0;
+        size_t total_pf_toks = 0;
+        for (int u = 0; u < B; ++u) {
+            slots[u] = u;
+            double pfs = 0.0;
+            cur_toks[u] = eng.prefill_slot(u, user_prompts[u], pos[u], pfs);
+            total_pf_s += pfs;
+            total_pf_toks += user_prompts[u].size();
+            batch_outs[u].push_back(cur_toks[u]);
+        }
+
+        // 3. Lockstep batched decode for max_new - 1 steps across ALL B concurrent users!
+        auto t0 = std::chrono::high_resolution_clock::now();
+        int steps = std::max(1, max_new - 1);
+        for (int st = 0; st < steps; ++st) {
+            eng.forward_batch_decode(B, slots.data(), cur_toks.data(), pos.data(), next_toks.data());
+            for (int u = 0; u < B; ++u) {
+                pos[u]++;
+                cur_toks[u] = next_toks[u];
+                batch_outs[u].push_back(cur_toks[u]);
+            }
+        }
+        auto t1 = std::chrono::high_resolution_clock::now();
+        double dec_s = std::chrono::duration<double>(t1 - t0).count();
+        size_t total_dec_toks = (size_t)B * steps;
+        double agg_tps = (double)total_dec_toks / dec_s;
+        double per_user_tps = agg_tps / (double)B;
+        int match_n = 0, cmp_n = std::min((int)solo_out.size(), (int)batch_outs[0].size());
+        for (int i = 0; i < cmp_n; ++i) if (solo_out[i] == batch_outs[0][i]) match_n++;
+        printf("BATCH_BENCH B=%d max_slots=%d slot_max_seq=%d pf_tps=%.1f agg_dec_tps=%.1f per_user_tps=%.1f step_ms=%.2f parity=%d/%d\n",
+               B, eng.max_slots, eng.slot_max_seq,
+               (double)total_pf_toks / std::max(1e-9, total_pf_s),
+               agg_tps, per_user_tps, (dec_s * 1000.0) / steps, match_n, cmp_n);
+        fflush(stdout);
+        return 0;
+    }
+
+    if (serve_batch) {
+        struct Req {
+            std::string id;
+            int slot = -1;
+            int max_new = 512;
+            int gen_cnt = 0;
+            int pos = 0;
+            int64_t cur_tok = 0;
+            double pf_s = 0.0;
+            std::chrono::high_resolution_clock::time_point t_dec0;
+            std::vector<int64_t> prompt;
+            std::vector<int64_t> stops;
+        };
+        std::mutex q_mtx;
+        std::deque<Req> pending;
+        std::atomic<bool> quit_flag{false};
+        std::thread reader([&]() {
+            std::string line;
+            while (std::getline(std::cin, line)) {
+                if (!line.empty() && line.back() == '\r') line.pop_back();
+                if (line.empty()) continue;
+                if (line == "QUIT") { quit_flag.store(true); break; }
+                std::istringstream iss(line);
+                std::string cmd, req_id, req_stops_str, req_ids_str;
+                int req_max_new = 512;
+                if (!(iss >> cmd >> req_id >> req_max_new >> req_stops_str >> req_ids_str) || cmd != "ADD") {
+                    printf("ERR %s bad_request\n", req_id.empty() ? "-" : req_id.c_str());
+                    fflush(stdout);
+                    continue;
+                }
+                Req r;
+                r.id = req_id;
+                r.max_new = std::max(1, std::min(16384, req_max_new));
+                r.stops = (req_stops_str == "-") ? stop_ids : parse_i64_csv(req_stops_str);
+                r.prompt = parse_i64_csv(req_ids_str);
+                if (r.prompt.empty() || (int)r.prompt.size() >= eng.slot_max_seq - 16) {
+                    printf("ERR %s prompt_len\n", req_id.c_str());
+                    fflush(stdout);
+                    continue;
+                }
+                std::lock_guard<std::mutex> lk(q_mtx);
+                pending.push_back(std::move(r));
+            }
+            quit_flag.store(true);
+        });
+
+        printf("READY %d %d\n", eng.max_slots, eng.slot_max_seq);
+        fflush(stdout);
+
+        std::vector<bool> slot_busy(eng.max_slots, false);
+        std::vector<Req> active;
+        while (true) {
+            // 1. Admit pending requests into free slots & prefill them
+            while ((int)active.size() < eng.max_slots) {
+                Req next_r;
+                {
+                    std::lock_guard<std::mutex> lk(q_mtx);
+                    if (pending.empty()) break;
+                    next_r = std::move(pending.front());
+                    pending.pop_front();
+                }
+                int free_sl = -1;
+                for (int s = 0; s < eng.max_slots; ++s) if (!slot_busy[s]) { free_sl = s; break; }
+                if (free_sl < 0) break;
+                slot_busy[free_sl] = true;
+                next_r.slot = free_sl;
+                next_r.cur_tok = eng.prefill_slot(free_sl, next_r.prompt, next_r.pos, next_r.pf_s);
+                next_r.gen_cnt = 1;
+                next_r.t_dec0 = std::chrono::high_resolution_clock::now();
+                printf("TOK %s %lld\n", next_r.id.c_str(), (long long)next_r.cur_tok);
+                bool hit_stop = false;
+                for (auto st : next_r.stops) if (next_r.cur_tok == st) hit_stop = true;
+                if (hit_stop || next_r.gen_cnt >= next_r.max_new || next_r.pos >= eng.slot_max_seq - 2) {
+                    double pf_tps = (double)next_r.prompt.size() / std::max(1e-9, next_r.pf_s);
+                    printf("DONE %s %d %.1f 0.0\n", next_r.id.c_str(), next_r.gen_cnt, pf_tps);
+                    slot_busy[free_sl] = false;
+                } else {
+                    active.push_back(std::move(next_r));
+                }
+                fflush(stdout);
+            }
+
+            if (active.empty()) {
+                if (quit_flag.load()) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                continue;
+            }
+
+            // 2. Step all active concurrent users in ONE batched forward pass!
+            int B = (int)active.size();
+            int slots[16], pos[16];
+            int64_t toks[16], out_toks[16];
+            for (int b = 0; b < B; ++b) {
+                slots[b] = active[b].slot;
+                pos[b]   = active[b].pos;
+                toks[b]  = active[b].cur_tok;
+            }
+            eng.forward_batch_decode(B, slots, toks, pos, out_toks);
+
+            std::vector<Req> still_active;
+            still_active.reserve(B);
+            auto t_now = std::chrono::high_resolution_clock::now();
+            for (int b = 0; b < B; ++b) {
+                auto& r = active[b];
+                r.pos++;
+                r.cur_tok = out_toks[b];
+                r.gen_cnt++;
+                printf("TOK %s %lld\n", r.id.c_str(), (long long)r.cur_tok);
+                bool hit_stop = false;
+                for (auto st : r.stops) if (r.cur_tok == st) hit_stop = true;
+                if (hit_stop || r.gen_cnt >= r.max_new || r.pos >= eng.slot_max_seq - 2) {
+                    double dec_s = std::chrono::duration<double>(t_now - r.t_dec0).count();
+                    double pf_tps = (double)r.prompt.size() / std::max(1e-9, r.pf_s);
+                    double dec_tps = (r.gen_cnt > 1 && dec_s > 0.0) ? ((double)(r.gen_cnt - 1) / dec_s) : 0.0;
+                    printf("DONE %s %d %.1f %.1f\n", r.id.c_str(), r.gen_cnt, pf_tps, dec_tps);
+                    slot_busy[r.slot] = false;
+                } else {
+                    still_active.push_back(std::move(r));
+                }
+            }
+            fflush(stdout);
+            active.swap(still_active);
+            if (active.empty()) eng.rebalance_experts(6);
+        }
+        if (reader.joinable()) reader.join();
+        return 0;
+    }
 
     if (serve_stdin) {
         std::vector<int64_t> w_ids = {9707, 1879};
