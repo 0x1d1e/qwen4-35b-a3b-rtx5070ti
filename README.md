@@ -137,3 +137,18 @@ Receipt: [`benchmarks/wave66_parity_odirect.json`](benchmarks/wave66_parity_odir
   - **`REASONING_4K` (4,096 tok)**: **`66.3 tok/s`** (`acc=3.34`).
   - **`SUSTAINED_16K` (8,082 tok)**: **`59.5 tok/s`** (`acc=2.98`, `14.56 GiB` RAM, `69.1%` peak VRAM).
   - **`RUST_1K` / `CODE_1K` / `CYBER_AUDIT_1K`**: **`61.0`** (`[53.8, 65.6, 61.0]`) / **`65.9`** (`[63.6, 65.9, 71.1]`) / **`55.9 tok/s`**; **`TOOL_CALLING`**: **`46.7 tok/s`** (**5/5 fidelity gate PASS**).
+
+### Wave 68 — Bandwidth-Optimal 5-Tier Adaptive Speculation & Cold-MoE Hybrid Guard
+
+- **Benchmark receipt**: [`benchmarks/wave68_adaptive_spec.json`](benchmarks/wave68_adaptive_spec.json) (`12T`, `BW_VRAM_CAP_MB=9200`, `BW_RAM_CAP_MB=15360`, `131,072` ctx, `INT4` KV).
+- **Optimizations**:
+  - 5-tier bandwidth-optimal adaptive DFlash2 verify depth (`cur_df_T` in `{3, 4, 5, 6, 8}`, cold-starting at `5` instead of `8`) to minimize DDR5 `cold_avx` reads on low-accept steps while ramping smoothly to `8` on high-accept code/edit runs.
+  - Capped `hybrid` prompt-lookup window at `T <= 16` under `use_cpu_cold_moe` so it never falls off the cliff into slow `T >= 32` PCIe cold-expert streaming; added opt-in `BW_VERBATIM_NGRAM=1` (`best_ctx >= 6`, `T = 16`, 4-step cooldown) for pure copy-paste workloads.
+  - Hardened `scripts/bench_protocol_v2.py` to always close and unlink `bw_err_*.log` tempfiles on exit.
+- **Verified Results (6/6 Hard Caps PASS + 0-DIFF Parity PASS)**:
+  - **Greedy Parity (`nospec vs dflash2`)**: **PASS (0-DIFF)** — `RUST_1K` `256/256`, `TOOL_CALLING` `379/379` (`first_diff_idx: None`).
+  - **Caps**: Host RAM `14,904.4–14,911.9 MiB` (`14.56 GiB` <= `15 GiB`), 50 ms Peak VRAM `11,077–11,111 MiB` (`67.9–68.2%` <= `70%`), Mean GPU Util `29.9–38.7%` (<= `70%`), CPU `12T` (<= `12`).
+  - **`VERBATIM_EDIT`**: **`124.7 tok/s`** median, **`145.3 tok/s`** peak (`[99.5, 124.7, 145.3]`, `acc=7.45`, **+7.5%** vs Wave 66).
+  - **`TOOL_CALLING`**: **`61.9 tok/s`** (`acc=3.66`, **+32.5%** vs Wave 67C / **+11.7%** vs Wave 66, **5/5 fidelity gate PASS**).
+  - **`CODE_1K` / `RUST_1K` / `CODE_EDIT_1K`**: **`68.9`** (peak `74.4`) / **`62.6`** (peak `69.0`) / **`69.4 tok/s`** (peak `94.0`).
+  - **`AGENTIC_REAL` (3 real repo ops, 3/3 exit 0)**: **`50.3 -> 59.8 -> 60.7 tok/s`** (prefill `452.9 -> 670.4 -> 738.5 tok/s`).

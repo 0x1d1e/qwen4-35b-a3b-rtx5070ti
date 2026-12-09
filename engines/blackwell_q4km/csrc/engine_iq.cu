@@ -2849,15 +2849,20 @@ struct Qwen4IQEngine {
             ring.p[ring.n & 3] = idx;
             ring.n++;
         };
-        if (use_prompt_lookup && !strict_hybrid_copy) {
+        const char* env_vn = getenv("BW_VERBATIM_NGRAM");
+        const bool use_verbatim_ngram = (!use_prompt_lookup && !strict_hybrid_copy && (env_vn && atoi(env_vn) == 1));
+        const bool track_ngram = (use_prompt_lookup || use_verbatim_ngram) && !strict_hybrid_copy;
+        if (track_ngram) {
             for (int i = 3; i < (int)hist.size() - 1; ++i) insert4(i);
         }
 
         double td0 = now_sec();
         int steps = 0, total_acc = 0;
         int pl_win = 8; // AIMD adaptive lookup window (8 -> 16 -> 32 -> 64 -> 128 on full accept!)
-        int cur_df_T = df_verify_T;
-        float ema_acc = (float)df_verify_T;
+        int ngram_cooldown = 0;
+        const bool cold_adaptive = (use_cpu_cold_moe && vram_experts < total_experts && use_adaptive_spec);
+        int cur_df_T = cold_adaptive ? std::min(5, df_verify_T) : df_verify_T;
+        float ema_acc = cold_adaptive ? 3.2f : (float)df_verify_T;
         int64_t* draft_blk  = h_io->draft_blk;
         int64_t* verify_ids = h_io->verify_ids;
 
@@ -2888,7 +2893,7 @@ struct Qwen4IQEngine {
                     }
                     got_lookup = true;
                 }
-            } else if (use_prompt_lookup && hist.size() >= 4) {
+            } else if (track_ngram && hist.size() >= 6 && ngram_cooldown == 0) {
                 size_t hs = hist.size();
                 int mpos = -1, best_ctx = -1, best_avail = 0;
                 auto it4 = ngram4_pos.find(hash4(hist[hs-4], hist[hs-3], hist[hs-2], hist[hs-1]));
@@ -2911,11 +2916,23 @@ struct Qwen4IQEngine {
                     }
                 }
                 int avail = (mpos >= 0) ? ((int)hs - 1 - mpos) : 0;
-                if (avail >= 4) {
-                    int rem_new = max_new - (int)out.size();
+                const int cold_cap_T = (use_cpu_cold_moe && vram_experts < total_experts) ? 16 : max_verify_T;
+                const int eff_max_T  = std::min(max_verify_T, cold_cap_T);
+                int rem_new = max_new - (int)out.size();
+                if (use_verbatim_ngram) {
+                    // Wave 68: High-confidence verbatim block match (>=6 consecutive tokens, >=8 avail) -> T=16 inside fast AVX-VNNI path!
+                    if (best_ctx >= 6 && avail >= 8 && rem_new >= 8 && cur_pos + 16 < max_seq) {
+                        T = std::min(16, eff_max_T);
+                        draft_blk[0] = anchor;
+                        for (int k = 1; k < T; ++k) {
+                            draft_blk[k] = (k <= avail) ? hist[mpos + k] : hist[mpos + avail];
+                        }
+                        got_lookup = true;
+                    }
+                } else if (avail >= 4) {
                     // High-confidence verbatim block match (>=8 consecutive tokens matching source file) -> fast ramp!
-                    if (best_ctx >= 8 && avail >= 32) pl_win = std::max(pl_win, std::min(32, max_verify_T));
-                    int cap_win = std::min(pl_win, max_verify_T);
+                    if (best_ctx >= 8 && avail >= 32) pl_win = std::max(pl_win, std::min(32, eff_max_T));
+                    int cap_win = std::min(pl_win, eff_max_T);
                     if      (cap_win >= 128 && avail >= 64 && rem_new >= 64 && cur_pos + 128 < max_seq) T = 128;
                     else if (cap_win >= 64  && avail >= 32 && rem_new >= 32 && cur_pos + 64  < max_seq) T = 64;
                     else if (cap_win >= 32  && avail >= 16 && rem_new >= 16 && cur_pos + 32  < max_seq) T = 32;
@@ -2971,15 +2988,17 @@ struct Qwen4IQEngine {
                 CUDA_CHECK(cudaStreamSynchronize(stream));
                 n_acc = h_io->out.n_acc;
                 for (int k = 0; k < n_acc; ++k) verify_ids[k] = h_io->out.verify_ids[k];
-                if (use_cpu_cold_moe && vram_experts < total_experts && use_adaptive_spec) {
+                if (cold_adaptive) {
                     ema_acc = 0.70f * ema_acc + 0.30f * (float)n_acc;
                     if (n_acc == vt && vt < 8) {
-                        cur_df_T = (vt < 4) ? 4 : ((vt < 6) ? 6 : 8);
-                    } else if (ema_acc >= 4.8f) {
+                        cur_df_T = (vt < 4) ? 4 : ((vt < 5) ? 5 : ((vt < 6) ? 6 : 8));
+                    } else if (ema_acc >= 4.6f) {
                         cur_df_T = 8;
-                    } else if (ema_acc >= 3.2f) {
+                    } else if (ema_acc >= 3.6f) {
                         cur_df_T = 6;
-                    } else if (ema_acc >= 2.2f) {
+                    } else if (ema_acc >= 2.8f) {
+                        cur_df_T = 5;
+                    } else if (ema_acc >= 2.1f) {
                         cur_df_T = 4;
                     } else {
                         cur_df_T = 3;
@@ -2989,10 +3008,15 @@ struct Qwen4IQEngine {
                 break;
             }
             if (got_lookup) {
-                if (n_acc == T)          pl_win = std::min(max_verify_T, pl_win * 2);
-                else if (n_acc * 2 < T)  pl_win = std::max(8, pl_win / 2);
+                if (use_verbatim_ngram) {
+                    if (n_acc < 8) ngram_cooldown = 4;
+                } else {
+                    if (n_acc == T)          pl_win = std::min(max_verify_T, pl_win * 2);
+                    else if (n_acc * 2 < T)  pl_win = std::max(8, pl_win / 2);
+                }
             } else {
                 pl_win = 8;
+                if (ngram_cooldown > 0) ngram_cooldown--;
             }
             if (n_acc <= 8) {
                 CUDA_CHECK(cudaGraphLaunch(graph_commit[n_acc - 1], stream));
@@ -3013,7 +3037,7 @@ struct Qwen4IQEngine {
                 int64_t tok = verify_ids[k];
                 out.push_back(tok);
                 hist.push_back(tok);
-                if (use_prompt_lookup && !strict_hybrid_copy && hist.size() >= 5) insert4((int)hist.size() - 2);
+                if (track_ngram && hist.size() >= 5) insert4((int)hist.size() - 2);
                 if (is_stop(tok)) { stopped = true; break; }
             }
             if (stream_tokens && out.size() > prev_sz) {

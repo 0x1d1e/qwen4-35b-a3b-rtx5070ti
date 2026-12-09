@@ -724,6 +724,11 @@ def main():
                 proc.wait(timeout=5)
             except Exception:
                 proc.kill()
+            try:
+                errf.close()
+                os.unlink(errf.name)
+            except Exception:
+                pass
     finally:
         mon.stop()
 
