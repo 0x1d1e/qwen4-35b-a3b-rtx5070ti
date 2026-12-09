@@ -192,3 +192,11 @@ Receipt: [`benchmarks/wave66_parity_odirect.json`](benchmarks/wave66_parity_odir
   - **Continuous 50 ms Caps**: Peak RAM **`14,347.6–14,477.4 MiB`** (`14.01–14.14 GiB` `<= 15,360 MiB`, **`-2,442.8 MiB` peak reduction** vs Wave 72 `16,920.2 MiB`), Peak VRAM **`65.3–66.9%`** (`10,654–10,907 MiB <= 70%`), Mean GPU Util **`20.6–24.3%`** (`<= 70%`).
   - **`SUSTAINED_16K` (`14,579` tokens to EOS)**: **`50.1 tok/s`** (`avg_accept=3.61`, `14,477.4 MiB` peak RAM, `66.9%` peak VRAM).
   - **`VERBATIM_EDIT`**: **`88.7 tok/s`** (`212.0 pf`, `avg_accept=7.39`), **`TOOL_CALLING`**: **`47.1 tok/s`** (**5/5 fidelity PASS**), **`CODE_EDIT_1K`**: **`47.0 tok/s`**, **`RUST_1K`**: **`43.0 tok/s`**, **`CODE_1K`**: **`42.7 tok/s`**.
+
+### Wave 74: 768-Slot 6-Way NVMe `O_DIRECT` Cache + `BW_VRAM_CAP_MB=8400` Tuning (`benchmarks/wave74_nvme_768slot_vram8400.json`)
+- **Cache Upgrade**: Expanded Tier-4 NVMe `O_DIRECT` cache from `512` (4-way, `864 MiB`) to **`768` slots (6-way x 128 sets, `1,296 MiB`)** and tuned `BW_VRAM_CAP_MB=8400`, cutting `SUSTAINED_16K` SSD reads by **`-56.1%`** (`50.93 GB -> 22.38 GB`).
+- **Empirical Finding**: Parallelizing `O_DIRECT` `pread`s across 12 threads on WSL2 VHDX gave zero speedup (`44.1` vs `43.0` tok/s) due to VHDX queue serialization, and `Q4_K` blobs only compress `1.048x` with `zstd-1`—so increasing cache associativity/capacity within the `15 GiB` cap is the clean win.
+- **Verified Results (100% Hard Caps PASS Across All Workloads + `SUSTAINED_16K`, `BW_VRAM_CAP_MB=8400`, `BW_RAM_CAP_MB=15360`, `BW_CPU_THREADS=12`)**:
+  - **Greedy Parity (`nospec vs dflash2`)**: **PASS (0-DIFF)** — `RUST_1K` `256/256`, `TOOL_CALLING` `391/391` (`first_diff_idx: None`).
+  - **Continuous 50 ms Caps**: Peak RAM **`14,561.7–14,607.5 MiB`** (`14.22–14.27 GiB <= 15,360 MiB`), Peak VRAM **`65.1–69.3%`** (`10,609–11,292 MiB <= 70%`), Mean GPU Util **`21.4–24.8%`** (`<= 70%`).
+  - **`VERBATIM_EDIT`**: **`92.9 tok/s`** (+4.2 vs Wave 73), **`CODE_EDIT_1K`**: **`55.5 tok/s`** (**+18.1%**), **`TOOL_CALLING`**: **`53.5 tok/s`** (**+13.6%**, **5/5 PASS**), **`SUSTAINED_16K` (`15,854` tok EOS)**: **`53.3 tok/s`** (+3.2 vs Wave 73), **`CODE_1K`**: **`49.9 tok/s`** (**+16.9%**), **`RUST_1K`**: **`47.0 tok/s`** (**+9.3%**).

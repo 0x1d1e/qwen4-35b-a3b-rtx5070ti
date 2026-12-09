@@ -404,7 +404,7 @@ struct Qwen4IQEngine {
     int      nvme_cold_pct  = 13; // default 13% coldest experts on NVMe O_DIRECT when ram_cap_mb <= 15360
     int      exp_direct_fd  = -1;
     bool     exp_direct_io  = false;
-    static constexpr size_t NVME_EXP_SLOTS = 512;
+    static constexpr size_t NVME_EXP_SLOTS = 768;
     std::array<uint8_t, 128> nvme_set_rr{}; // 256 * 1.69 MiB = 432 MiB
     struct NvmeExpSlot { int32_t layer = -1; int32_t exp = -1; };
     std::vector<NvmeExpSlot> nvme_exp_slots;
@@ -1874,23 +1874,31 @@ struct Qwen4IQEngine {
     }
 
     // Wave 65: Repurpose idle d_exp_stage slab (~332 MiB) during decode as dynamic hot-expert VRAM cache (0 extra VRAM!)
-    const uint8_t* get_nvme_cold_expert(int l, int e) {
+    uint8_t* alloc_nvme_slot(int l, int e, bool& hit) {
         size_t set_idx = (((uint64_t)(l * NUM_EXPERTS + e) * 11400714819323198485ULL) >> 57) & 127;
-        size_t base = set_idx * 4;
-        for (size_t w = 0; w < 4; ++w) {
+        size_t base = set_idx * 6;
+        for (size_t w = 0; w < 6; ++w) {
             auto& sl = nvme_exp_slots[base + w];
-            if (sl.layer == l && sl.exp == e) return nvme_exp_data + (base + w) * nvme_slot_bytes;
+            if (sl.layer == l && sl.exp == e) {
+                hit = true;
+                return nvme_exp_data + (base + w) * nvme_slot_bytes;
+            }
         }
+        hit = false;
         size_t victim = 0;
-        for (size_t w = 0; w < 4; ++w) {
+        for (size_t w = 0; w < 6; ++w) {
             if (nvme_exp_slots[base + w].layer < 0) { victim = w; goto found_v; }
         }
-        victim = nvme_set_rr[set_idx] & 3;
-        nvme_set_rr[set_idx] = (uint8_t)((victim + 1) & 3);
+        victim = nvme_set_rr[set_idx] % 6;
+        nvme_set_rr[set_idx] = (uint8_t)((victim + 1) % 6);
     found_v:
         size_t idx = base + victim;
-        auto& sl = nvme_exp_slots[idx];
-        uint8_t* dst = nvme_exp_data + idx * nvme_slot_bytes;
+        nvme_exp_slots[idx].layer = l;
+        nvme_exp_slots[idx].exp = e;
+        return nvme_exp_data + idx * nvme_slot_bytes;
+    }
+
+    void read_nvme_blob(int l, int e, uint8_t* dst, uint8_t* dio_scratch) const {
         size_t bsz = layers[l].blob_bytes;
         uint64_t foff = layers[l].exp_file_off + (uint64_t)e * bsz;
         if (exp_direct_io) {
@@ -1898,13 +1906,18 @@ struct Qwen4IQEngine {
             uint64_t a_off = foff & ~(ALIGN - 1);
             size_t head = (size_t)(foff - a_off);
             size_t a_len = (head + bsz + ALIGN - 1) & ~(ALIGN - 1);
-            ssize_t got = pread(exp_direct_fd, nvme_dio_tmp, a_len, (off_t)a_off);
-            if (got >= (ssize_t)(head + bsz)) memcpy(dst, nvme_dio_tmp + head, bsz);
+            ssize_t got = pread(exp_direct_fd, dio_scratch, a_len, (off_t)a_off);
+            if (got >= (ssize_t)(head + bsz)) memcpy(dst, dio_scratch + head, bsz);
         } else {
             ssize_t got = pread(exp_direct_fd, dst, bsz, (off_t)foff); (void)got;
         }
-        sl.layer = l;
-        sl.exp = e;
+    }
+
+    const uint8_t* get_nvme_cold_expert(int l, int e) {
+        bool hit = false;
+        uint8_t* dst = alloc_nvme_slot(l, e, hit);
+        if (hit) return dst;
+        read_nvme_blob(l, e, dst, nvme_dio_tmp);
         nvme_exp_misses++;
         return dst;
     }
