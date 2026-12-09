@@ -78,7 +78,15 @@ class GpuMonitor:
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._samples = []
+        self._ram_samples = []
+        self._pid = None
+        self._base_pc_mib = 0.0
         self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def set_pid(self, pid: int, base_pc_mib: float = 0.0):
+        with self._lock:
+            self._pid = pid
+            self._base_pc_mib = base_pc_mib
 
     def start(self):
         self._thread.start()
@@ -104,25 +112,45 @@ class GpuMonitor:
         except Exception:
             return None
 
+    def _sample_ram(self):
+        pid = self._pid
+        if not pid:
+            return None
+        try:
+            trss, _ = proc_io_rss(pid)
+            pc_delta = max(0.0, _sys_page_cache_mib() - self._base_pc_mib)
+            return round(trss + pc_delta, 1)
+        except Exception:
+            return None
+
     def _run(self):
         while not self._stop.is_set():
             s = self._query()
-            if s is not None:
-                with self._lock:
+            r = self._sample_ram()
+            with self._lock:
+                if s is not None:
                     self._samples.append(s)
+                if r is not None:
+                    self._ram_samples.append(r)
             self._stop.wait(self.interval_s)
 
     def reset(self):
         s = self._query()
+        r = self._sample_ram()
         with self._lock:
             self._samples = [s] if s is not None else []
+            self._ram_samples = [r] if r is not None else []
 
     def snapshot(self):
         post = self._query()
+        rpost = self._sample_ram()
         with self._lock:
             samples = list(self._samples)
+            rsamples = list(self._ram_samples)
         if post is not None:
             samples.append(post)
+        if rpost is not None:
+            rsamples.append(rpost)
         if not samples:
             return {
                 "vram_peak_mib": 0, "vram_peak_pct": 0.0, "vram_post_mib": 0,
@@ -151,6 +179,8 @@ class GpuMonitor:
             "temp_peak_c": max(temps),
             "samples": len(samples),
             "cap_vram_70_pass": vpct <= 70.0,
+            "ram_peak_mib": max(rsamples) if rsamples else 0.0,
+            "cap_ram_peak_15g_pass": (max(rsamples) <= 15360.0) if rsamples else True,
         }
 
 
@@ -648,6 +678,7 @@ def main():
             if l.strip() == "READY":
                 break
 
+        mon.set_pid(proc.pid, _sys_page_cache_mib())
         results = {
             "schema": "qwen4.protocol_v2.v2",
             "backend": "blackwell_q4km",

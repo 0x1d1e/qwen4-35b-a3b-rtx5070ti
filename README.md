@@ -152,3 +152,14 @@ Receipt: [`benchmarks/wave66_parity_odirect.json`](benchmarks/wave66_parity_odir
   - **`TOOL_CALLING`**: **`61.9 tok/s`** (`acc=3.66`, **+32.5%** vs Wave 67C / **+11.7%** vs Wave 66, **5/5 fidelity gate PASS**).
   - **`CODE_1K` / `RUST_1K` / `CODE_EDIT_1K`**: **`68.9`** (peak `74.4`) / **`62.6`** (peak `69.0`) / **`69.4 tok/s`** (peak `94.0`).
   - **`AGENTIC_REAL` (3 real repo ops, 3/3 exit 0)**: **`50.3 -> 59.8 -> 60.7 tok/s`** (prefill `452.9 -> 670.4 -> 738.5 tok/s`).
+
+### Wave 69–70: Hardware DDR5 Roofline, Residency V2 & Parametric Latency-Aware Speculation (`benchmarks/wave70_residency_v2_latency_spec.json`)
+- **Measured Physical 12-P-Core DDR5 Read Bandwidth**: **`79.76 GB/s`** (`74.28 GiB/s` over 4.29 GB AVX2 streaming read), disproving the earlier 45 GB/s estimate (Q4_K CPU cold-MoE runs at ~52% of raw physical DRAM read ceiling).
+- **Zero-Sync Per-Depth Roofline (`BW_PROFILE_ROOFLINE=1`)**: Tracks exact `uniq_exp` (`n_cg`), `cold_MB/step`, `cold_MB/tok`, `cold_assign%`, `ms/step`, and `TPS(B)` per verify depth `B=1..16`.
+- **Residency V2**: Short-term EWMA (`h_exp_short`) + pre-allocated 2 MiB pinned `h_swap_bounce` + utility-hysteresis promotion + **incremental delta `update_stage_decode_cache_incremental()`** (updates only evicted slots instead of recopying all ~363 MiB). Cuts unique cold traffic **-57.3%** (`360.5 -> 153.9 MiB/tok`, `cold_assign 55–60% -> 21.6–23.6%`).
+- **Parametric Latency-Aware Speculation (`T* = argmax E[A_T]/E[L_T]`)**: Right-censored geometric match probability `p_ema` + online affine latency model `L(T) = lat_base + lat_slope*(T-1)` across `T in {3,4,5,6,8}`.
+- **Hard-Cap & Correctness Upgrades**: Checked `sched_setaffinity` return code with cpuset fallback (`cpu_cold_moe.hpp`), continuous 50 ms peak process-tree RAM sampling (`ram_peak_mib` in `bench_protocol_v2.py`), and `vram_cap_mb=9100` for strict `<70%` global VRAM headroom.
+- **Verified Protocol v2 Results (0-DIFF Parity PASS `RUST_1K 256/256`, `TOOL_CALLING 407/407`, 7/7 Peak VRAM `68.1–68.2% <= 70%`, 7/7 Continuous 50 ms Peak RAM `14.66–14.67 GiB <= 15 GiB`, Mean GPU Util `30.4–43.8%`)**:
+  - `VERBATIM_EDIT`: **`150.8 tok/s`** median (**`166.5` peak**, **+20.9%** vs Wave 68 `124.7`, `avg_accept=7.51`)
+  - `AGENTIC_REAL`: Turn 1 **`56.7`** (+12.7%), Turn 2 **`61.6`** (+3.0%), Turn 3 **`56.7`** tok/s
+  - `CODE_EDIT_1K`: **`65.2 tok/s`** (`77.1` peak, `avg_accept=3.79`), `CODE_1K`: **`63.6 tok/s`** (`avg_accept=3.23`), `TOOL_CALLING`: **`61.1 tok/s`** (5/5 fidelity PASS), `CYBER_AUDIT_1K`: **`59.4 tok/s`**, `RUST_1K`: **`55.9 tok/s`** (IQR `1.7`)

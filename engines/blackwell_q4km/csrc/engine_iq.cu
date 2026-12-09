@@ -290,8 +290,12 @@ struct Qwen4IQEngine {
     uint8_t* d_exp_uva_dev  = nullptr;
     uint8_t* d_exp_stage    = nullptr; // VRAM staging slab (prefill H2D stage + Wave 65 idle-slab decode hot-expert cache!)
     size_t   exp_stage_cap  = 0;
-    struct StageCacheSlot { int layer; int exp; };
+    struct StageCacheSlot { int layer; int exp; size_t off; };
     std::vector<StageCacheSlot> stage_cache_slots;
+    uint8_t* h_swap_bounce = nullptr;
+    size_t   swap_bounce_cap = 0;
+    std::vector<uint32_t> h_exp_short = std::vector<uint32_t>(NUM_LAYERS * NUM_EXPERTS, 0);
+    uint64_t rebalance_epoch = 0;
     std::vector<std::pair<int, int>> expert_init_order;
     bool     stage_cache_active = false;
     bool     use_stage_decode_cache = true;
@@ -362,11 +366,14 @@ struct Qwen4IQEngine {
     uint64_t ple_file_bytes = 0;
     // Wave 66: Built-in per-layer critical-path profiler (BW_PROFILE_LAYERS=1)
     bool     profile_layers = false;
+    bool     profile_roofline = false;
     uint64_t prof_steps = 0;
     double prof_embed_ms = 0, prof_ple_ms = 0, prof_attn_ms = 0, prof_router_ms = 0;
     double prof_gpu_moe_ms = 0, prof_cold_d2h_ms = 0, prof_cold_avx_ms = 0, prof_cold_h2d_ms = 0;
     double prof_combine_ms = 0, prof_lm_ms = 0, prof_total_ms = 0;
     uint64_t prof_cold_exps_total = 0, prof_hot_exps_total = 0;
+    uint64_t prof_uniq_cold_total = 0, prof_cold_bytes_total = 0;
+    uint64_t step_uniq_cold = 0, step_cold_bytes = 0, step_cold_assign = 0, step_tot_assign = 0;
 
     static ssize_t pread_exact(int fd, void* dst, size_t len, uint64_t foff, bool use_dio) {
         if (!use_dio) return pread(fd, dst, len, (off_t)foff);
@@ -757,6 +764,11 @@ struct Qwen4IQEngine {
         }
         if (const char* e = std::getenv("BW_STAGE_DECODE_CACHE")) use_stage_decode_cache = (atoi(e) != 0);
         if (const char* e = std::getenv("BW_PROFILE_LAYERS")) profile_layers = (atoi(e) != 0);
+        if (const char* e = std::getenv("BW_PROFILE_ROOFLINE")) profile_roofline = (atoi(e) != 0);
+        if (!h_swap_bounce) {
+            swap_bounce_cap = 2 * 1024 * 1024;
+            CUDA_CHECK(cudaHostAlloc(&h_swap_bounce, swap_bounce_cap, cudaHostAllocDefault));
+        }
         cpu_cold_threads = std::min(cpu_cold_threads, 12);
         if (const char* e = std::getenv("BW_CPU_THREADS")) { int v = atoi(e); if (v >= 1 && v <= 12) cpu_cold_threads = v; else if (v > 12) cpu_cold_threads = 12; }
         if (const char* e = std::getenv("BW_ADAPTIVE_SPEC")) use_adaptive_spec = (atoi(e) != 0);
@@ -1878,7 +1890,7 @@ struct Qwen4IQEngine {
             CUDA_CHECK(cudaMemcpyAsync(dst, hsrc, bsz, cudaMemcpyHostToDevice, exp_copy_stream));
             gpu_only_tbl[le.first][le.second] = dst;
             lw.h_cold_host_ptrs[le.second] = nullptr;
-            stage_cache_slots.push_back({le.first, le.second});
+            stage_cache_slots.push_back({le.first, le.second, off});
             dirty[le.first] = true;
             off += bsz_a;
         }
@@ -1887,10 +1899,90 @@ struct Qwen4IQEngine {
             CUDA_CHECK(cudaStreamWaitEvent(stream, ev_stage_done, 0));
             for (int l = 0; l < NUM_LAYERS; ++l) {
                 if (dirty[l] && layers[l].d_exp_ptrs_gpu_only) {
-                    CUDA_CHECK(cudaMemcpy(layers[l].d_exp_ptrs_gpu_only, gpu_only_tbl[l].data(), NUM_EXPERTS * sizeof(uint8_t*), cudaMemcpyHostToDevice));
+                    CUDA_CHECK(cudaMemcpyAsync(layers[l].d_exp_ptrs_gpu_only, gpu_only_tbl[l].data(), NUM_EXPERTS * sizeof(uint8_t*), cudaMemcpyHostToDevice, stream));
                 }
             }
             stage_cache_active = true;
+        }
+    }
+
+    // Wave 70A: Incremental delta update of idle-slab GDDR7 decode cache (only copies changed slots!)
+    void update_stage_decode_cache_incremental() {
+        if (!use_stage_decode_cache || d_exp_stage == nullptr || exp_stage_cap == 0) return;
+        if (!use_cpu_cold_moe || vram_experts >= total_experts) return;
+        if (!stage_cache_active || stage_cache_slots.empty()) {
+            populate_stage_decode_cache();
+            return;
+        }
+        const int cap_slots = (int)stage_cache_slots.size();
+        std::vector<std::pair<uint32_t, int>> ranked;
+        ranked.reserve(total_experts - vram_experts);
+        for (int l = 0; l < NUM_LAYERS; ++l) {
+            for (int e = 0; e < NUM_EXPERTS; ++e) {
+                if (!layers[l].in_vram[e]) {
+                    uint32_t sc = h_exp_short[(size_t)l * NUM_EXPERTS + e] + h_exp_hist[(size_t)l * NUM_EXPERTS + e];
+                    if (sc > 0) ranked.push_back({sc, l * NUM_EXPERTS + e});
+                }
+            }
+        }
+        if (ranked.empty()) return;
+        int want_n = std::min(cap_slots, (int)ranked.size());
+        std::partial_sort(ranked.begin(), ranked.begin() + want_n, ranked.end(),
+                          [](const auto& a, const auto& b){ return a.first > b.first; });
+        std::vector<uint8_t> in_top(NUM_LAYERS * NUM_EXPERTS, 0);
+        for (int i = 0; i < want_n; ++i) in_top[ranked[i].second] = 1;
+
+        std::vector<uint8_t> already_cached(NUM_LAYERS * NUM_EXPERTS, 0);
+        std::vector<int> free_slots;
+        std::array<bool, NUM_LAYERS> dirty{};
+        for (int si = 0; si < cap_slots; ++si) {
+            auto& sl = stage_cache_slots[si];
+            int key = sl.layer * NUM_EXPERTS + sl.exp;
+            if (sl.layer < 0 || layers[sl.layer].in_vram[sl.exp] || !in_top[key]) {
+                if (sl.layer >= 0 && !layers[sl.layer].in_vram[sl.exp]) {
+                    auto& lw = layers[sl.layer];
+                    lw.h_cold_host_ptrs[sl.exp] = h_exp_uva + (size_t)(lw.h_ptrs[sl.exp] - d_exp_uva_dev);
+                    dirty[sl.layer] = true;
+                }
+                free_slots.push_back(si);
+            } else {
+                already_cached[key] = 1;
+            }
+        }
+        if (free_slots.empty()) return;
+
+        int fi = 0, copied = 0;
+        for (int i = 0; i < want_n && fi < (int)free_slots.size(); ++i) {
+            int key = ranked[i].second;
+            if (already_cached[key]) continue;
+            int l = key / NUM_EXPERTS, e = key % NUM_EXPERTS;
+            auto& lw = layers[l];
+            int si = free_slots[fi++];
+            size_t off = stage_cache_slots[si].off;
+            if (off + lw.blob_bytes > exp_stage_cap) continue;
+            const uint8_t* hsrc = h_exp_uva + (size_t)(lw.h_ptrs[e] - d_exp_uva_dev);
+            CUDA_CHECK(cudaMemcpyAsync(d_exp_stage + off, hsrc, lw.blob_bytes, cudaMemcpyHostToDevice, exp_copy_stream));
+            stage_cache_slots[si] = {l, e, off};
+            lw.h_cold_host_ptrs[e] = nullptr;
+            dirty[l] = true;
+            copied++;
+        }
+        if (copied > 0) {
+            CUDA_CHECK(cudaEventRecord(ev_stage_done, exp_copy_stream));
+            CUDA_CHECK(cudaStreamWaitEvent(stream, ev_stage_done, 0));
+            for (int l = 0; l < NUM_LAYERS; ++l) {
+                if (!dirty[l] || !layers[l].d_exp_ptrs_gpu_only) continue;
+                std::array<const uint8_t*, NUM_EXPERTS> gpu_only{};
+                for (int e = 0; e < NUM_EXPERTS; ++e) {
+                    gpu_only[e] = layers[l].in_vram[e] ? layers[l].h_ptrs[e] : nullptr;
+                }
+                for (const auto& sl : stage_cache_slots) {
+                    if (sl.layer == l && !layers[l].in_vram[sl.exp]) {
+                        gpu_only[sl.exp] = d_exp_stage + sl.off;
+                    }
+                }
+                CUDA_CHECK(cudaMemcpyAsync(layers[l].d_exp_ptrs_gpu_only, gpu_only.data(), NUM_EXPERTS * sizeof(uint8_t*), cudaMemcpyHostToDevice, stream));
+            }
         }
     }
 
@@ -1900,6 +1992,7 @@ struct Qwen4IQEngine {
         bool exact_path    = (is_verify || B <= 64);
         bool need_dense_q8 = exact_path;
         bool do_prof = (profile_layers && !in_graph_capture && B <= 16);
+        step_uniq_cold = 0; step_cold_bytes = 0; step_cold_assign = 0; step_tot_assign = 0;
         double pt_step0 = do_prof ? now_sec() : 0.0;
         double pt0 = pt_step0;
 
@@ -2271,12 +2364,13 @@ struct Qwen4IQEngine {
                 int n_cg = 0, n_cold = 0;
                 int exp_map[NUM_EXPERTS];
                 memset(exp_map, -1, sizeof(exp_map));
-                uint32_t* lhist = h_exp_hist.data() + (size_t)l * NUM_EXPERTS;
+                uint32_t* lhist  = h_exp_hist.data()  + (size_t)l * NUM_EXPERTS;
+                uint32_t* lshort = h_exp_short.data() + (size_t)l * NUM_EXPERTS;
                 uint8_t step_seen[NUM_EXPERTS]{};
                 for (int t = 0; t < B; ++t) {
                     for (int sl = 0; sl < 8; ++sl) {
                         int eid = h_cold_topk_ids[t * 8 + sl];
-                        if ((unsigned)eid < (unsigned)NUM_EXPERTS && !step_seen[eid]) { step_seen[eid] = 1; lhist[eid]++; }
+                        if ((unsigned)eid < (unsigned)NUM_EXPERTS && !step_seen[eid]) { step_seen[eid] = 1; lhist[eid]++; lshort[eid] += 4; }
                         if (lw.h_cold_host_ptrs[eid] != nullptr) {
                             int gi = exp_map[eid];
                             if (gi < 0) {
@@ -2293,7 +2387,16 @@ struct Qwen4IQEngine {
                         }
                     }
                 }
-                if (do_prof) { prof_cold_exps_total += (uint64_t)n_cold; prof_hot_exps_total += (uint64_t)(B * 8 - n_cold); }
+                step_uniq_cold   += (uint64_t)n_cg;
+                step_cold_bytes  += (uint64_t)n_cg * lw.blob_bytes;
+                step_cold_assign += (uint64_t)n_cold;
+                step_tot_assign  += (uint64_t)(B * 8);
+                if (do_prof) {
+                    prof_cold_exps_total  += (uint64_t)n_cold;
+                    prof_hot_exps_total   += (uint64_t)(B * 8 - n_cold);
+                    prof_uniq_cold_total  += (uint64_t)n_cg;
+                    prof_cold_bytes_total += (uint64_t)n_cg * lw.blob_bytes;
+                }
                 if (n_cg > 0) {
                     cpu_eval_cold_q4k_layer(
                         cgroups, n_cg,
@@ -2347,10 +2450,11 @@ struct Qwen4IQEngine {
                               prof_cold_d2h_ms + prof_cold_avx_ms + prof_cold_h2d_ms + prof_combine_ms + prof_lm_ms) * inv;
                 double cold_pct = 100.0 * (double)prof_cold_exps_total / std::max<double>(1.0, (double)(prof_cold_exps_total + prof_hot_exps_total));
                 fprintf(stderr,
-                    "[PROF steps=%llu B=%d] total=%.2fms accounted=%.1f%% | embed=%.2f ple=%.2f attn=%.2f router=%.2f gpu_moe=%.2f cold_d2h=%.2f cold_avx=%.2f cold_h2d=%.2f comb=%.2f lm=%.2f | cold_exp=%.1f%%\n",
+                    "[PROF steps=%llu B=%d] total=%.2fms accounted=%.1f%% | embed=%.2f ple=%.2f attn=%.2f router=%.2f gpu_moe=%.2f cold_d2h=%.2f cold_avx=%.2f cold_h2d=%.2f comb=%.2f lm=%.2f | cold_assign=%.1f%% uniq_exp=%.1f cold_MB=%.1f\n",
                     (unsigned long long)prof_steps, B, tot, 100.0 * sum / std::max(1e-6, tot),
                     prof_embed_ms*inv, prof_ple_ms*inv, prof_attn_ms*inv, prof_router_ms*inv, prof_gpu_moe_ms*inv,
-                    prof_cold_d2h_ms*inv, prof_cold_avx_ms*inv, prof_cold_h2d_ms*inv, prof_combine_ms*inv, prof_lm_ms*inv, cold_pct);
+                    prof_cold_d2h_ms*inv, prof_cold_avx_ms*inv, prof_cold_h2d_ms*inv, prof_combine_ms*inv, prof_lm_ms*inv,
+                    cold_pct, (double)prof_uniq_cold_total * inv, (double)prof_cold_bytes_total * inv / (1024.0 * 1024.0));
                 fflush(stderr);
             }
         }
@@ -2367,12 +2471,10 @@ struct Qwen4IQEngine {
             capture_graphs();
         }
     }
-    // Wave 64: Windowed decaying-LFU online expert residency promotion (CPU-side hist, async H2D swap)
-    int rebalance_experts_online(int max_swaps_per_layer = 3) {
-        evict_stage_decode_cache();
+    // Wave 70A: Residency V2 — dual-timescale utility promotion, pinned bounce buffer & incremental idle-slab GDDR7 cache!
+    int rebalance_experts_online(int max_swaps_per_layer = 4) {
         if (!use_dynamic_residency || vram_experts >= total_experts || vram_experts == 0) return 0;
         int total_swaps = 0;
-        std::vector<uint8_t> tmp_buf;
         bool synced = false;
         for (int l = 0; l < NUM_LAYERS; ++l) {
             auto& lw = layers[l];
@@ -2380,31 +2482,35 @@ struct Qwen4IQEngine {
             vram_list.reserve(NUM_EXPERTS);
             host_list.reserve(NUM_EXPERTS);
             for (int e = 0; e < NUM_EXPERTS; ++e) {
-                uint32_t c = h_exp_hist[l * NUM_EXPERTS + e];
-                if (lw.in_vram[e]) vram_list.push_back({c, e});
-                else if (c >= 6)   host_list.push_back({c, e});
+                uint32_t sc = h_exp_short[(size_t)l * NUM_EXPERTS + e] + h_exp_hist[(size_t)l * NUM_EXPERTS + e];
+                if (lw.in_vram[e]) vram_list.push_back({sc, e});
+                else if (sc >= 12) host_list.push_back({sc, e});
             }
             if (vram_list.empty() || host_list.empty()) continue;
             std::sort(vram_list.begin(), vram_list.end());
             std::sort(host_list.begin(), host_list.end(), [](auto& a, auto& b){ return a.first > b.first; });
             size_t bsz = lw.blob_bytes;
-            if (tmp_buf.size() < bsz) tmp_buf.resize(bsz);
+            if (bsz > swap_bounce_cap) {
+                if (h_swap_bounce) CUDA_CHECK(cudaFreeHost(h_swap_bounce));
+                swap_bounce_cap = bsz;
+                CUDA_CHECK(cudaHostAlloc(&h_swap_bounce, swap_bounce_cap, cudaHostAllocDefault));
+            }
             int lim = std::min({max_swaps_per_layer, (int)vram_list.size(), (int)host_list.size()});
             bool layer_dirty = false;
             for (int k = 0; k < lim; ++k) {
                 uint32_t hc = host_list[k].first, vc = vram_list[k].first;
-                if (hc < 6 || hc < vc * 2 + 4) break;
+                if (hc < 12 || hc < (vc * 3) / 2 + 8) break;
                 if (!synced) { CUDA_CHECK(cudaStreamSynchronize(stream)); synced = true; }
                 int he = host_list[k].second, ve = vram_list[k].second;
                 uint8_t* vptr = const_cast<uint8_t*>(lw.h_ptrs[ve]);
                 size_t host_off = (size_t)(lw.h_ptrs[he] - d_exp_uva_dev);
                 uint8_t* hptr_host = h_exp_uva + host_off;
                 const uint8_t* staged_ptr = lw.h_ptrs_staged[he];
-                CUDA_CHECK(cudaMemcpyAsync(tmp_buf.data(), vptr, bsz, cudaMemcpyDeviceToHost, exp_copy_stream));
+                CUDA_CHECK(cudaMemcpyAsync(h_swap_bounce, vptr, bsz, cudaMemcpyDeviceToHost, exp_copy_stream));
                 CUDA_CHECK(cudaStreamSynchronize(exp_copy_stream));
                 CUDA_CHECK(cudaMemcpyAsync(vptr, hptr_host, bsz, cudaMemcpyHostToDevice, exp_copy_stream));
                 CUDA_CHECK(cudaStreamSynchronize(exp_copy_stream));
-                memcpy(hptr_host, tmp_buf.data(), bsz);
+                memcpy(hptr_host, h_swap_bounce, bsz);
                 lw.h_ptrs[he] = vptr;
                 lw.h_ptrs_staged[he] = vptr;
                 lw.h_ptrs[ve] = d_exp_uva_dev + host_off;
@@ -2428,13 +2534,22 @@ struct Qwen4IQEngine {
                             lw.h_cold_host_ptrs[e] = h_exp_uva + (size_t)(lw.h_ptrs[e] - d_exp_uva_dev);
                         }
                     }
-                    CUDA_CHECK(cudaMemcpy(lw.d_exp_ptrs_gpu_only, gpu_only.data(), NUM_EXPERTS * sizeof(uint8_t*), cudaMemcpyHostToDevice));
+                    for (const auto& sl : stage_cache_slots) {
+                        if (sl.layer == l && !lw.in_vram[sl.exp]) {
+                            gpu_only[sl.exp] = d_exp_stage + sl.off;
+                            lw.h_cold_host_ptrs[sl.exp] = nullptr;
+                        }
+                    }
+                    CUDA_CHECK(cudaMemcpyAsync(lw.d_exp_ptrs_gpu_only, gpu_only.data(), NUM_EXPERTS * sizeof(uint8_t*), cudaMemcpyHostToDevice, stream));
                 }
             }
         }
-        // Populate idle-slab decode cache BEFORE decaying histogram so top recent misses land in GDDR7!
-        populate_stage_decode_cache();
-        for (auto& c : h_exp_hist) c >>= 1;
+        update_stage_decode_cache_incremental();
+        rebalance_epoch++;
+        for (auto& c : h_exp_short) c >>= 1;
+        if ((rebalance_epoch & 1) == 0) {
+            for (auto& c : h_exp_hist) c >>= 1;
+        }
         return total_swaps;
     }
 
@@ -2861,12 +2976,21 @@ struct Qwen4IQEngine {
         int pl_win = 8; // AIMD adaptive lookup window (8 -> 16 -> 32 -> 64 -> 128 on full accept!)
         int ngram_cooldown = 0;
         const bool cold_adaptive = (use_cpu_cold_moe && vram_experts < total_experts && use_adaptive_spec);
-        int cur_df_T = cold_adaptive ? std::min(5, df_verify_T) : df_verify_T;
-        float ema_acc = cold_adaptive ? 3.2f : (float)df_verify_T;
+        static constexpr int T_GRID[5] = {3, 4, 5, 6, 8};
+        // Wave 70B-v2: Parametric right-censored geometric acceptance + online affine latency model
+        // E[A_T(p)] = (1 - p^T) / (1 - p), L(T) = lat_base + lat_slope * (T - 1)
+        float p_ema = 0.72f;
+        float lat_base = 30.0f;
+        float lat_slope = 2.2f;
+        int cur_df_T = cold_adaptive ? 6 : df_verify_T;
         int64_t* draft_blk  = h_io->draft_blk;
         int64_t* verify_ids = h_io->verify_ids;
+        uint64_t rf_steps[17]{}, rf_acc[17]{}, rf_uniq[17]{}, rf_bytes[17]{}, rf_cassign[17]{}, rf_tassign[17]{};
+        double   rf_ms[17]{};
 
         while ((int)out.size() < max_new && cur_pos + 8 < max_seq) {
+            double step_t0 = (cold_adaptive || profile_roofline) ? now_sec() : 0.0;
+            int used_B = 0;
             int T = 8;
             bool got_lookup = false;
             if (strict_hybrid_copy && hist.size() >= 12) {
@@ -2986,22 +3110,47 @@ struct Qwen4IQEngine {
                     CUDA_CHECK(cudaGraphLaunch(sparse ? graph_df_verify_sparse : graph_df_verify_dense, stream));
                 }
                 CUDA_CHECK(cudaStreamSynchronize(stream));
+                used_B = vt;
                 n_acc = h_io->out.n_acc;
                 for (int k = 0; k < n_acc; ++k) verify_ids[k] = h_io->out.verify_ids[k];
                 if (cold_adaptive) {
-                    ema_acc = 0.70f * ema_acc + 0.30f * (float)n_acc;
-                    if (n_acc == vt && vt < 8) {
-                        cur_df_T = (vt < 4) ? 4 : ((vt < 5) ? 5 : ((vt < 6) ? 6 : 8));
-                    } else if (ema_acc >= 4.6f) {
+                    float step_ms = (float)((now_sec() - step_t0) * 1e3);
+                    if (step_ms < 5.0f) step_ms = 5.0f;
+                    if (step_ms > 200.0f) step_ms = 200.0f;
+                    // Right-censored geometric match probability update:
+                    // n_acc - 1 draft tokens matched out of min(n_acc, vt - 1) draft positions tested
+                    int tested = std::min(n_acc, vt - 1);
+                    if (tested > 0) {
+                        float obs_p = (float)(n_acc - 1) / (float)tested;
+                        float alpha_p = (n_acc == vt) ? 0.30f : 0.22f;
+                        p_ema = (1.0f - alpha_p) * p_ema + alpha_p * obs_p;
+                        if (p_ema < 0.10f) p_ema = 0.10f;
+                        if (p_ema > 0.985f) p_ema = 0.985f;
+                    }
+                    // Online affine latency update: L(T) = lat_base + lat_slope * (T - 1)
+                    float x = (float)(vt - 1);
+                    float pred_ms = lat_base + lat_slope * x;
+                    float err_ms = step_ms - pred_ms;
+                    lat_base  += 0.14f * err_ms;
+                    lat_slope += 0.035f * err_ms * (x - 4.0f) / 4.0f;
+                    if (lat_base < 10.0f) lat_base = 10.0f;
+                    if (lat_base > 65.0f) lat_base = 65.0f;
+                    if (lat_slope < 0.8f) lat_slope = 0.8f;
+                    if (lat_slope > 10.0f) lat_slope = 10.0f;
+                    if (n_acc == vt) {
                         cur_df_T = 8;
-                    } else if (ema_acc >= 3.6f) {
-                        cur_df_T = 6;
-                    } else if (ema_acc >= 2.8f) {
-                        cur_df_T = 5;
-                    } else if (ema_acc >= 2.1f) {
-                        cur_df_T = 4;
                     } else {
-                        cur_df_T = 3;
+                        int best_T = 5;
+                        float best_tps = -1.0f;
+                        for (int i = 0; i < 5; ++i) {
+                            int cand_T = T_GRID[i];
+                            if (cand_T > 8) continue;
+                            float ea = (1.0f - powf(p_ema, (float)cand_T)) / (1.0f - p_ema);
+                            float el = lat_base + lat_slope * (float)(cand_T - 1);
+                            float tps = ea / std::max(5.0f, el);
+                            if (tps > best_tps) { best_tps = tps; best_T = cand_T; }
+                        }
+                        cur_df_T = best_T;
                     }
                 }
             } else {
@@ -3027,8 +3176,18 @@ struct Qwen4IQEngine {
             if (has_dflash) df_ctx_len = cur_pos;
             steps++;
             total_acc += n_acc;
-            if ((steps & 63) == 0 && use_dynamic_residency && use_cpu_cold_moe && vram_experts < total_experts) {
-                rebalance_experts_online(3);
+            if (profile_roofline && used_B >= 1 && used_B <= 16) {
+                double sms = (now_sec() - step_t0) * 1e3;
+                rf_steps[used_B]++;
+                rf_ms[used_B]      += sms;
+                rf_acc[used_B]     += (uint64_t)n_acc;
+                rf_uniq[used_B]    += step_uniq_cold;
+                rf_bytes[used_B]   += step_cold_bytes;
+                rf_cassign[used_B] += step_cold_assign;
+                rf_tassign[used_B] += step_tot_assign;
+            }
+            if ((steps == 16 || (steps & 31) == 0) && use_dynamic_residency && use_cpu_cold_moe && vram_experts < total_experts) {
+                rebalance_experts_online(4);
             }
 
             bool stopped = false;
@@ -3053,6 +3212,28 @@ struct Qwen4IQEngine {
         CUDA_CHECK(cudaStreamSynchronize(stream));
         dec_sec = now_sec() - td0;
         avg_accept = (steps > 0) ? ((double)total_acc / steps) : 1.0;
+        if (profile_roofline) {
+            uint64_t tot_bytes = 0, tot_acc_rf = 0, tot_uniq = 0, tot_st = 0;
+            for (int b = 1; b <= 16; ++b) {
+                if (!rf_steps[b]) continue;
+                tot_bytes += rf_bytes[b]; tot_acc_rf += rf_acc[b]; tot_uniq += rf_uniq[b]; tot_st += rf_steps[b];
+                double ms_s = rf_ms[b] / rf_steps[b];
+                double acc_s = (double)rf_acc[b] / rf_steps[b];
+                double mb_s = (double)rf_bytes[b] / rf_steps[b] / (1024.0 * 1024.0);
+                double mb_tok = (double)rf_bytes[b] / std::max<double>(1.0, (double)rf_acc[b]) / (1024.0 * 1024.0);
+                double cas_pct = 100.0 * (double)rf_cassign[b] / std::max<double>(1.0, (double)rf_tassign[b]);
+                fprintf(stderr, "[ROOFLINE B=%d steps=%llu] ms/step=%.2f acc=%.2f TPS=%.1f | uniq_exp=%.1f cold_assign=%.1f%% cold_MB/step=%.1f cold_MB/tok=%.1f\n",
+                        b, (unsigned long long)rf_steps[b], ms_s, acc_s, 1000.0 * acc_s / std::max(0.1, ms_s),
+                        (double)rf_uniq[b] / rf_steps[b], cas_pct, mb_s, mb_tok);
+            }
+            if (tot_st > 0) {
+                fprintf(stderr, "[ROOFLINE TOTAL steps=%llu] cold_MB/step=%.1f cold_MB/tok=%.1f uniq_exp/step=%.1f\n",
+                        (unsigned long long)tot_st, (double)tot_bytes / tot_st / (1024.0*1024.0),
+                        (double)tot_bytes / std::max<double>(1.0, (double)tot_acc_rf) / (1024.0*1024.0),
+                        (double)tot_uniq / tot_st);
+            }
+            fflush(stderr);
+        }
         return out;
     }
 };
