@@ -809,10 +809,10 @@ struct Qwen4IQEngine {
         CUDA_CHECK(cudaHostAlloc(&h_cold_topk_w,   16 * 8 * sizeof(float), cudaHostAllocDefault));
         CUDA_CHECK(cudaHostAlloc(&h_cold_x_q8,     16 * 64 * sizeof(block_q8_1), cudaHostAllocDefault));
         CUDA_CHECK(cudaHostAlloc(&h_cold_part8,    16 * 8 * 2048 * sizeof(float), cudaHostAllocDefault));
-        CUDA_CHECK(cudaHostAlloc(&h_cold_packed,   16 * 8 * 2048 * sizeof(float), cudaHostAllocDefault));
+        CUDA_CHECK(cudaHostAlloc(&h_cold_packed,   16 * 8 * 2048 * sizeof(float), cudaHostAllocMapped));
+        CUDA_CHECK(cudaHostGetDevicePointer(&d_cold_packed, h_cold_packed, 0));
         CUDA_CHECK(cudaHostAlloc(&h_cold_dst_idx,  NUM_LAYERS * 16 * 8 * sizeof(int), cudaHostAllocMapped));
         CUDA_CHECK(cudaHostGetDevicePointer(&d_cold_dst_idx, h_cold_dst_idx, 0));
-        CUDA_CHECK(cudaMalloc(&d_cold_packed,      16 * 8 * 2048 * sizeof(float)));
         CUDA_CHECK(cudaMalloc(&d_batch_slots,      16 * sizeof(int)));
         CUDA_CHECK(cudaMalloc(&d_batch_pos,        16 * sizeof(int)));
         CUDA_CHECK(cudaMalloc(&d_batch_kv_base,    16 * sizeof(int)));
@@ -2685,7 +2685,6 @@ struct Qwen4IQEngine {
                         h_cold_packed, cpu_cold_threads
                     );
                     if (do_prof) { double t = now_sec(); prof_cold_avx_ms += (t - pt0) * 1e3; pt0 = t; }
-                    CUDA_CHECK(cudaMemcpyAsync(d_cold_packed, h_cold_packed, (size_t)n_cold * 2048 * sizeof(float), cudaMemcpyHostToDevice, stream));
                     k_scatter_cold_part8<<<n_cold, 256, 0, stream>>>(d_cold_packed, d_cold_dst_idx + l * 128, d_moe_part8);
                     if (do_prof) { CUDA_CHECK(cudaStreamSynchronize(stream)); double t = now_sec(); prof_cold_h2d_ms += (t - pt0) * 1e3; pt0 = t; }
                 } else if (do_prof) {
