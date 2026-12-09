@@ -300,7 +300,7 @@ public:
                     uint64_t g;
                     while ((g = job_gen.load(std::memory_order_acquire)) == seen_gen) {
                         if (shutdown_flag.load(std::memory_order_relaxed)) return;
-                        if (spins < 6000) {
+                        if (spins < 50000) {
                             _mm_pause();
                             ++spins;
                         } else {
