@@ -163,3 +163,15 @@ Receipt: [`benchmarks/wave66_parity_odirect.json`](benchmarks/wave66_parity_odir
   - `VERBATIM_EDIT`: **`150.8 tok/s`** median (**`166.5` peak**, **+20.9%** vs Wave 68 `124.7`, `avg_accept=7.51`)
   - `AGENTIC_REAL`: Turn 1 **`56.7`** (+12.7%), Turn 2 **`61.6`** (+3.0%), Turn 3 **`56.7`** tok/s
   - `CODE_EDIT_1K`: **`65.2 tok/s`** (`77.1` peak, `avg_accept=3.79`), `CODE_1K`: **`63.6 tok/s`** (`avg_accept=3.23`), `TOOL_CALLING`: **`61.1 tok/s`** (5/5 fidelity PASS), `CYBER_AUDIT_1K`: **`59.4 tok/s`**, `RUST_1K`: **`55.9 tok/s`** (IQR `1.7`)
+
+### Wave 71: Cross-Layer Batched Async Residency, Hybrid GPU Cold-MoE & Full 8K–124K Occupied Sweep (`benchmarks/wave71_async_residency_occupied.json`)
+- **Wave 71A Cross-Layer Batched Async Residency**: Global top-8 utility swap allocation across all 40 layers with a 16 MiB (8-slot) pinned bounce pool, single D2H batch sync, CPU `memcpy` overlapped with async H2D, and `cudaStreamWaitEvent` (`swap_done_evt`) on compute stream.
+- **Wave 71B RAM & WDDM Coexistence Tuning**: Reduced `PLE_CACHE_BITS` (`21 -> 18`, 20 MiB) and `EMB_CACHE_BITS` (`14 -> 12`, 16 MiB) saving **188 MiB** host RAM, enabling `--vram-cap-mb 8650` + `BW_GPU_COLD_PCT=15` to pass `<= 15 GiB` 50 ms peak RAM (`15,283–15,356.5 MiB`) even with ~3.76 GiB Windows WDDM active.
+- **Verified 8K–124K Occupied-Context Needle-in-a-Haystack Sweep (5/5 `needle_pass=True`, 5/5 `vram_peak_pct=67.9% <= 70%`, 5/5 `ram_peak_mib <= 15,360 MiB`)**:
+  - `occ_8k` (`8,192` ctx): **`772.1` pf / `38.1` dec tok/s**, `15,310.3 MiB` peak RAM
+  - `occ_32k` (`32,768` ctx): **`770.6` pf / `41.7` dec tok/s**, `15,311.6 MiB` peak RAM
+  - `occ_64k` (`65,536` ctx): **`772.3` pf / `39.8` dec tok/s**, `15,313.7 MiB` peak RAM
+  - `occ_96k` (`98,304` ctx): **`771.2` pf / `43.3` dec tok/s**, `15,351.5 MiB` peak RAM
+  - `occ_124k` (`126,976` ctx): **`771.3` pf / `40.5` dec tok/s**, `15,356.5 MiB` peak RAM
+- **Short-Context Protocol v2 (`0-DIFF` Parity PASS `RUST_1K 256/256`, `TOOL_CALLING 382/382`, Tool Calling 5/5 PASS)**:
+  - `VERBATIM_EDIT`: `103.6 tok/s`, `TOOL_CALLING`: **`61.4 tok/s`**, `CODE_1K`: `60.7 tok/s` (`avg_accept=3.40`), `CODE_EDIT_1K`: `59.3 tok/s`, `AGENTIC_REAL`: `52.2 -> 54.0 -> 59.3 tok/s`, `RUST_1K`: `51.4 tok/s` (note: one WDDM burst touched `70.3%` on `RUST_1K` at `8650`, while `6/7` workloads + `5/5` occupied sweep stayed `67.9–69.9%`).

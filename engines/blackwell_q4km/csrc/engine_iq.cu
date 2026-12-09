@@ -338,7 +338,7 @@ struct Qwen4IQEngine {
     uint64_t embed_file_off  = 0;
     size_t   embed_row_bytes = 0;
     uint32_t embed_gtype     = 0;
-    static constexpr size_t EMB_CACHE_BITS  = 14; // 4,096 slots * 4,104 B = 16.0 MiB
+    static constexpr size_t EMB_CACHE_BITS  = 12; // 4,096 slots * 4,104 B = 16.0 MiB (saved 48 MiB!)
     static constexpr size_t EMB_CACHE_SLOTS = (1ULL << EMB_CACHE_BITS);
     struct EmbCacheEntry { int64_t tok; __nv_bfloat16 vals[HIDDEN_SIZE]; };
     std::vector<EmbCacheEntry> emb_cache;
@@ -397,7 +397,7 @@ struct Qwen4IQEngine {
     int64_t  h_ple_mult[3]  = {};
     int64_t  h_ple_offs[16] = {};
     int64_t  h_ple_vsz[16]  = {};
-    static constexpr size_t PLE_CACHE_BITS  = 21; // 2,097,152 slots * 80 B = 160.0 MiB (still <= 14.7 GiB total!)
+    static constexpr size_t PLE_CACHE_BITS  = 18; // 262,144 slots * 80 B = 20.0 MiB (extra 140 MiB RAM headroom!)
     static constexpr size_t PLE_CACHE_SLOTS = (1ULL << PLE_CACHE_BITS);
     struct PleCacheEntry { int64_t row; block_iq4_nl blks[4]; };
     std::vector<PleCacheEntry> ple_cache;
@@ -766,7 +766,7 @@ struct Qwen4IQEngine {
         if (const char* e = std::getenv("BW_PROFILE_LAYERS")) profile_layers = (atoi(e) != 0);
         if (const char* e = std::getenv("BW_PROFILE_ROOFLINE")) profile_roofline = (atoi(e) != 0);
         if (!h_swap_bounce) {
-            swap_bounce_cap = 2 * 1024 * 1024;
+            swap_bounce_cap = 8ULL * 2ULL * 1024ULL * 1024ULL; // 16 MiB batched 8-slot pinned bounce pool
             CUDA_CHECK(cudaHostAlloc(&h_swap_bounce, swap_bounce_cap, cudaHostAllocDefault));
         }
         cpu_cold_threads = std::min(cpu_cold_threads, 12);
@@ -2471,11 +2471,18 @@ struct Qwen4IQEngine {
             capture_graphs();
         }
     }
-    // Wave 70A: Residency V2 — dual-timescale utility promotion, pinned bounce buffer & incremental idle-slab GDDR7 cache!
-    int rebalance_experts_online(int max_swaps_per_layer = 4) {
+    // Wave 71A: Cross-layer global top-K utility allocation + batched 1-CPU-sync async migration!
+    int rebalance_experts_online(int max_swaps_per_layer = 3) {
         if (!use_dynamic_residency || vram_experts >= total_experts || vram_experts == 0) return 0;
-        int total_swaps = 0;
-        bool synced = false;
+        struct SwapCand {
+            uint32_t gain;
+            int l;
+            int he;
+            int ve;
+        };
+        std::vector<SwapCand> cands;
+        cands.reserve(NUM_LAYERS * max_swaps_per_layer);
+        size_t max_bsz = 0;
         for (int l = 0; l < NUM_LAYERS; ++l) {
             auto& lw = layers[l];
             std::vector<std::pair<uint32_t, int>> vram_list, host_list;
@@ -2489,62 +2496,101 @@ struct Qwen4IQEngine {
             if (vram_list.empty() || host_list.empty()) continue;
             std::sort(vram_list.begin(), vram_list.end());
             std::sort(host_list.begin(), host_list.end(), [](auto& a, auto& b){ return a.first > b.first; });
-            size_t bsz = lw.blob_bytes;
-            if (bsz > swap_bounce_cap) {
-                if (h_swap_bounce) CUDA_CHECK(cudaFreeHost(h_swap_bounce));
-                swap_bounce_cap = bsz;
-                CUDA_CHECK(cudaHostAlloc(&h_swap_bounce, swap_bounce_cap, cudaHostAllocDefault));
-            }
             int lim = std::min({max_swaps_per_layer, (int)vram_list.size(), (int)host_list.size()});
-            bool layer_dirty = false;
             for (int k = 0; k < lim; ++k) {
                 uint32_t hc = host_list[k].first, vc = vram_list[k].first;
                 if (hc < 12 || hc < (vc * 3) / 2 + 8) break;
-                if (!synced) { CUDA_CHECK(cudaStreamSynchronize(stream)); synced = true; }
-                int he = host_list[k].second, ve = vram_list[k].second;
+                cands.push_back({hc - vc, l, host_list[k].second, vram_list[k].second});
+                if (lw.blob_bytes > max_bsz) max_bsz = lw.blob_bytes;
+            }
+        }
+        int total_swaps = 0;
+        if (!cands.empty()) {
+            std::sort(cands.begin(), cands.end(), [](const SwapCand& a, const SwapCand& b) {
+                return a.gain > b.gain;
+            });
+            constexpr int MAX_GLOBAL_SWAPS = 8;
+            int n_swaps = std::min((int)cands.size(), MAX_GLOBAL_SWAPS);
+            size_t need_cap = (size_t)n_swaps * max_bsz;
+            if (need_cap > swap_bounce_cap) {
+                if (h_swap_bounce) CUDA_CHECK(cudaFreeHost(h_swap_bounce));
+                swap_bounce_cap = need_cap;
+                CUDA_CHECK(cudaHostAlloc(&h_swap_bounce, swap_bounce_cap, cudaHostAllocDefault));
+            }
+            CUDA_CHECK(cudaStreamSynchronize(stream));
+            struct ExecSwap {
+                int l, he, ve;
+                size_t bsz, host_off;
+                uint8_t* vptr;
+                uint8_t* hptr_host;
+                uint8_t* bounce;
+                const uint8_t* staged_ptr;
+            };
+            std::vector<ExecSwap> execs;
+            execs.reserve(n_swaps);
+            std::array<bool, NUM_LAYERS> dirty{};
+            for (int i = 0; i < n_swaps; ++i) {
+                int l = cands[i].l, he = cands[i].he, ve = cands[i].ve;
+                auto& lw = layers[l];
+                if (lw.in_vram[he] || !lw.in_vram[ve]) continue;
                 uint8_t* vptr = const_cast<uint8_t*>(lw.h_ptrs[ve]);
                 size_t host_off = (size_t)(lw.h_ptrs[he] - d_exp_uva_dev);
                 uint8_t* hptr_host = h_exp_uva + host_off;
-                const uint8_t* staged_ptr = lw.h_ptrs_staged[he];
-                CUDA_CHECK(cudaMemcpyAsync(h_swap_bounce, vptr, bsz, cudaMemcpyDeviceToHost, exp_copy_stream));
-                CUDA_CHECK(cudaStreamSynchronize(exp_copy_stream));
-                CUDA_CHECK(cudaMemcpyAsync(vptr, hptr_host, bsz, cudaMemcpyHostToDevice, exp_copy_stream));
-                CUDA_CHECK(cudaStreamSynchronize(exp_copy_stream));
-                memcpy(hptr_host, h_swap_bounce, bsz);
-                lw.h_ptrs[he] = vptr;
-                lw.h_ptrs_staged[he] = vptr;
-                lw.h_ptrs[ve] = d_exp_uva_dev + host_off;
-                lw.h_ptrs_staged[ve] = staged_ptr;
-                lw.in_vram[he] = true;
-                lw.in_vram[ve] = false;
-                layer_dirty = true;
-                total_swaps++;
+                uint8_t* bounce = h_swap_bounce + (size_t)execs.size() * max_bsz;
+                CUDA_CHECK(cudaMemcpyAsync(bounce, vptr, lw.blob_bytes, cudaMemcpyDeviceToHost, exp_copy_stream));
+                execs.push_back({l, he, ve, lw.blob_bytes, host_off, vptr, hptr_host, bounce, lw.h_ptrs_staged[he]});
+                dirty[l] = true;
             }
-            if (layer_dirty) {
-                CUDA_CHECK(cudaMemcpyAsync(lw.d_exp_ptrs, lw.h_ptrs.data(), NUM_EXPERTS * sizeof(uint8_t*), cudaMemcpyHostToDevice, stream));
-                CUDA_CHECK(cudaMemcpyAsync(lw.d_exp_ptrs_staged, lw.h_ptrs_staged.data(), NUM_EXPERTS * sizeof(uint8_t*), cudaMemcpyHostToDevice, stream));
-                if (lw.d_exp_ptrs_gpu_only) {
-                    std::array<const uint8_t*, NUM_EXPERTS> gpu_only{};
-                    for (int e = 0; e < NUM_EXPERTS; ++e) {
-                        if (lw.in_vram[e]) {
-                            gpu_only[e] = lw.h_ptrs[e];
-                            lw.h_cold_host_ptrs[e] = nullptr;
-                        } else {
-                            gpu_only[e] = nullptr;
-                            lw.h_cold_host_ptrs[e] = h_exp_uva + (size_t)(lw.h_ptrs[e] - d_exp_uva_dev);
-                        }
-                    }
-                    for (const auto& sl : stage_cache_slots) {
-                        if (sl.layer == l && !lw.in_vram[sl.exp]) {
-                            gpu_only[sl.exp] = d_exp_stage + sl.off;
-                            lw.h_cold_host_ptrs[sl.exp] = nullptr;
-                        }
-                    }
-                    CUDA_CHECK(cudaMemcpyAsync(lw.d_exp_ptrs_gpu_only, gpu_only.data(), NUM_EXPERTS * sizeof(uint8_t*), cudaMemcpyHostToDevice, stream));
+            if (!execs.empty()) {
+                // 1 sync for entire D2H batch
+                CUDA_CHECK(cudaStreamSynchronize(exp_copy_stream));
+                // Queue all H2D copies asynchronously on exp_copy_stream, overlapped with CPU memcpy of evicted weights
+                for (const auto& sw : execs) {
+                    CUDA_CHECK(cudaMemcpyAsync(sw.vptr, sw.hptr_host, sw.bsz, cudaMemcpyHostToDevice, exp_copy_stream));
                 }
+                for (const auto& sw : execs) {
+                    memcpy(sw.hptr_host, sw.bounce, sw.bsz);
+                    auto& lw = layers[sw.l];
+                    lw.h_ptrs[sw.he] = sw.vptr;
+                    lw.h_ptrs_staged[sw.he] = sw.vptr;
+                    lw.h_ptrs[sw.ve] = d_exp_uva_dev + sw.host_off;
+                    lw.h_ptrs_staged[sw.ve] = sw.staged_ptr;
+                    lw.in_vram[sw.he] = true;
+                    lw.in_vram[sw.ve] = false;
+                    total_swaps++;
+                }
+                for (int l = 0; l < NUM_LAYERS; ++l) {
+                    if (!dirty[l]) continue;
+                    auto& lw = layers[l];
+                    CUDA_CHECK(cudaMemcpyAsync(lw.d_exp_ptrs, lw.h_ptrs.data(), NUM_EXPERTS * sizeof(uint8_t*), cudaMemcpyHostToDevice, exp_copy_stream));
+                    CUDA_CHECK(cudaMemcpyAsync(lw.d_exp_ptrs_staged, lw.h_ptrs_staged.data(), NUM_EXPERTS * sizeof(uint8_t*), cudaMemcpyHostToDevice, exp_copy_stream));
+                    if (lw.d_exp_ptrs_gpu_only) {
+                        std::array<const uint8_t*, NUM_EXPERTS> gpu_only{};
+                        for (int e = 0; e < NUM_EXPERTS; ++e) {
+                            if (lw.in_vram[e]) {
+                                gpu_only[e] = lw.h_ptrs[e];
+                                lw.h_cold_host_ptrs[e] = nullptr;
+                            } else {
+                                gpu_only[e] = nullptr;
+                                lw.h_cold_host_ptrs[e] = h_exp_uva + (size_t)(lw.h_ptrs[e] - d_exp_uva_dev);
+                            }
+                        }
+                        for (const auto& sl : stage_cache_slots) {
+                            if (sl.layer == l && !lw.in_vram[sl.exp]) {
+                                gpu_only[sl.exp] = d_exp_stage + sl.off;
+                                lw.h_cold_host_ptrs[sl.exp] = nullptr;
+                            }
+                        }
+                        CUDA_CHECK(cudaMemcpyAsync(lw.d_exp_ptrs_gpu_only, gpu_only.data(), NUM_EXPERTS * sizeof(uint8_t*), cudaMemcpyHostToDevice, exp_copy_stream));
+                    }
+                }
+                static cudaEvent_t swap_done_evt = nullptr;
+                if (!swap_done_evt) CUDA_CHECK(cudaEventCreateWithFlags(&swap_done_evt, cudaEventDisableTiming));
+                CUDA_CHECK(cudaEventRecord(swap_done_evt, exp_copy_stream));
+                CUDA_CHECK(cudaStreamWaitEvent(stream, swap_done_evt, 0));
+                update_stage_decode_cache_incremental();
             }
         }
-        update_stage_decode_cache_incremental();
         rebalance_epoch++;
         for (auto& c : h_exp_short) c >>= 1;
         if ((rebalance_epoch & 1) == 0) {
@@ -3186,8 +3232,8 @@ struct Qwen4IQEngine {
                 rf_cassign[used_B] += step_cold_assign;
                 rf_tassign[used_B] += step_tot_assign;
             }
-            if ((steps == 16 || (steps & 31) == 0) && use_dynamic_residency && use_cpu_cold_moe && vram_experts < total_experts) {
-                rebalance_experts_online(4);
+            if ((steps == 16 || (steps & 63) == 0) && use_dynamic_residency && use_cpu_cold_moe && vram_experts < total_experts) {
+                rebalance_experts_online(3);
             }
 
             bool stopped = false;
