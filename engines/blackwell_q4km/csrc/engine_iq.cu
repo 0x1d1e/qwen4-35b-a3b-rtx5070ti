@@ -3022,13 +3022,13 @@ struct Qwen4IQEngine {
         int pl_win = 8; // AIMD adaptive lookup window (8 -> 16 -> 32 -> 64 -> 128 on full accept!)
         int ngram_cooldown = 0;
         const bool cold_adaptive = (use_cpu_cold_moe && vram_experts < total_experts && use_adaptive_spec);
-        static constexpr int T_GRID[5] = {3, 4, 5, 6, 8};
-        // Wave 70B-v2: Parametric right-censored geometric acceptance + online affine latency model
+        static constexpr int T_GRID[4] = {4, 5, 6, 8};
+        // Wave 72: Drop B=3 (sub-optimal due to fixed cold-MoE base latency), start at B=8!
         // E[A_T(p)] = (1 - p^T) / (1 - p), L(T) = lat_base + lat_slope * (T - 1)
-        float p_ema = 0.72f;
-        float lat_base = 30.0f;
-        float lat_slope = 2.2f;
-        int cur_df_T = cold_adaptive ? 6 : df_verify_T;
+        float p_ema = 0.76f;
+        float lat_base = 24.0f;
+        float lat_slope = 5.5f;
+        int cur_df_T = cold_adaptive ? 8 : df_verify_T;
         int64_t* draft_blk  = h_io->draft_blk;
         int64_t* verify_ids = h_io->verify_ids;
         uint64_t rf_steps[17]{}, rf_acc[17]{}, rf_uniq[17]{}, rf_bytes[17]{}, rf_cassign[17]{}, rf_tassign[17]{};
@@ -3188,7 +3188,7 @@ struct Qwen4IQEngine {
                     } else {
                         int best_T = 5;
                         float best_tps = -1.0f;
-                        for (int i = 0; i < 5; ++i) {
+                        for (int i = 0; i < 4; ++i) {
                             int cand_T = T_GRID[i];
                             if (cand_T > 8) continue;
                             float ea = (1.0f - powf(p_ema, (float)cand_T)) / (1.0f - p_ema);

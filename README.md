@@ -175,3 +175,11 @@ Receipt: [`benchmarks/wave66_parity_odirect.json`](benchmarks/wave66_parity_odir
   - `occ_124k` (`126,976` ctx): **`771.3` pf / `40.5` dec tok/s**, `15,356.5 MiB` peak RAM
 - **Short-Context Protocol v2 (`0-DIFF` Parity PASS `RUST_1K 256/256`, `TOOL_CALLING 382/382`, Tool Calling 5/5 PASS)**:
   - `VERBATIM_EDIT`: `103.6 tok/s`, `TOOL_CALLING`: **`61.4 tok/s`**, `CODE_1K`: `60.7 tok/s` (`avg_accept=3.40`), `CODE_EDIT_1K`: `59.3 tok/s`, `AGENTIC_REAL`: `52.2 -> 54.0 -> 59.3 tok/s`, `RUST_1K`: `51.4 tok/s` (note: one WDDM burst touched `70.3%` on `RUST_1K` at `8650`, while `6/7` workloads + `5/5` occupied sweep stayed `67.9–69.9%`).
+
+### Wave 72: `T_GRID={4,5,6,8}` Latency-Optimal Speculation & Full 16,384-Token `SUSTAINED_16K` Verification (`benchmarks/wave72_sustained16k_spec.json`)
+- **Speculative Grid Tuning (`T_GRID={4,5,6,8}`, start `B=8`)**: Dropped sub-optimal `B=3` (which rooflines showed at `44–47 TPS` vs `63–66 TPS` at `B=8`).
+- **Verified Results (`0-DIFF` Parity PASS `RUST_1K 256/256`, `TOOL_CALLING 382/382`, `BW_VRAM_CAP_MB=8650`, `BW_GPU_COLD_PCT=15`)**:
+  - `TOOL_CALLING`: **`64.2 tok/s`** (`avg_accept=4.15`, **5/5 fidelity PASS**, `68.3%` VRAM, `15,284.9 MiB` peak RAM)
+  - `VERBATIM_EDIT`: `96.6 tok/s` (`avg_accept=7.39`, `68.3%` VRAM, `15,284.7 MiB` peak RAM)
+  - `SUSTAINED_16K` (**full `16,384 / 16,384` tokens**, vs Wave 67's 8,082): **`56.6 tok/s`** (`avg_accept=3.54`, `124.0` pf tok/s) — **Honest Cap Breach**: touching all cold experts in `h_exp_uva` across 16K tokens faulted `rss_mib` to **`16,047.0 MiB`** (`ram_peak_mib: 16,920.2 MiB`) and one WDDM burst hit **`70.6%`** VRAM (`11,506 MiB`, `vram_post_mib: 11,108 MiB` / `68.1%`).
+- **Next Bottleneck Identified (Wave 73)**: With ~3.66 GiB Windows WDDM active, `22.5 GiB` of Q4_K_M weights cannot fit in `7.65 GiB` VRAM + `15.0 GiB` RAM at 100% cold-expert page residency; **Wave 73** must move coldest experts to NVMe `O_DIRECT` / compressed host tier to lock sustained 16K RSS `<= 12–14 GiB`.
