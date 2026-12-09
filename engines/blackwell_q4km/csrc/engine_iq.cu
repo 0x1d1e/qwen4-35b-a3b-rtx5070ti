@@ -546,9 +546,10 @@ struct Qwen4IQEngine {
     cudaGraphExec_t graph_df_verify_dense  = nullptr;
     cudaGraphExec_t graph_df_verify_sparse = nullptr;
     cudaGraphExec_t graph_commit[8]{};
-    // Wave 99: Per-layer CUDA Graphs for hybrid CPU-cold decode/verify (eliminates ~920 eager WDDM launches/step!)
-    cudaGraphExec_t g_l_pre[4][NUM_LAYERS]{};
-    cudaGraphExec_t g_l_moe[2][NUM_LAYERS]{};
+    // Wave 99/101: Per-layer CUDA Graphs for ALL hybrid decode/adaptive-verify batch sizes B in {1, 4, 6, 8}!
+    // mb: 0=B1, 1=B4, 2=B6, 3=B8; gm = mb*2 + sparse (0..7); GDN layers share dense/sparse.
+    cudaGraphExec_t g_l_pre[8][NUM_LAYERS]{};
+    cudaGraphExec_t g_l_moe[4][NUM_LAYERS]{};
     bool layer_graphs_captured = false;
     bool graphs_captured = false;
     bool in_graph_capture = false;
@@ -2655,15 +2656,19 @@ struct Qwen4IQEngine {
                 if (do_prof) { CUDA_CHECK(cudaStreamSynchronize(stream)); double t = now_sec(); prof_ple_ms += (t - pt0) * 1e3; pt0 = t; }
             }
 
-            bool do_cpu_cold_lg = (layer_graphs_captured && use_cpu_cold_moe && !in_graph_capture && !do_prof
+            int lg_mb = -1;
+            if (B == 1 && !is_verify)      lg_mb = 0;
+            else if (B == 4 && is_verify)  lg_mb = 1;
+            else if (B == 6 && is_verify)  lg_mb = 2;
+            else if (B == 8 && is_verify)  lg_mb = 3;
+            bool do_cpu_cold_lg = (layer_graphs_captured && lg_mb >= 0 && use_cpu_cold_moe && !in_graph_capture && !do_prof
                                    && !is_multi_slot && cur_kv_base == 0 && pos_ptr == d_pos
-                                   && vram_experts < total_experts && lw.gu_type == GGML_TYPE_Q4_K && lw.dn_type == GGML_TYPE_Q4_K
-                                   && ((B == 1 && !is_verify) || (B == 8 && is_verify)));
+                                   && vram_experts < total_experts && lw.gu_type == GGML_TYPE_Q4_K && lw.dn_type == GGML_TYPE_Q4_K);
             bool do_cpu_cold = false;
             if (do_cpu_cold_lg) {
                 do_cpu_cold = true;
-                int gm = ((B == 8) ? 2 : 0) + (use_sparse ? 1 : 0);
-                int mb = (B == 8) ? 1 : 0;
+                int mb = lg_mb;
+                int gm = mb * 2 + (use_sparse ? 1 : 0);
                 CUDA_CHECK(cudaGraphLaunch(g_l_pre[gm][l], stream));
                 CUDA_CHECK(cudaEventRecord(ev_stage_done, stream));
                 CUDA_CHECK(cudaGraphLaunch(g_l_moe[mb][l], stream));
@@ -3490,11 +3495,10 @@ struct Qwen4IQEngine {
         for (int i = 0; i < 8; ++i) clr(graph_commit[i]);
         for (int l = 0; l < NUM_LAYERS; ++l) {
             if (l % 4 != 3) {
-                g_l_pre[1][l] = nullptr;
-                g_l_pre[3][l] = nullptr;
+                for (int mb = 0; mb < 4; ++mb) g_l_pre[mb * 2 + 1][l] = nullptr;
             }
-            for (int m = 0; m < 4; ++m) clr(g_l_pre[m][l]);
-            for (int m = 0; m < 2; ++m) clr(g_l_moe[m][l]);
+            for (int m = 0; m < 8; ++m) clr(g_l_pre[m][l]);
+            for (int m = 0; m < 4; ++m) clr(g_l_moe[m][l]);
         }
         layer_graphs_captured = false;
 
@@ -3562,19 +3566,20 @@ struct Qwen4IQEngine {
             graph_commit[n_acc - 1] = cap([&, n_acc]() { commit_verify_state_body(n_acc, d_pos, 0); });
         }
         if (use_cpu_cold_moe && vram_experts < total_experts) {
+            static constexpr int LG_B[4] = {1, 4, 6, 8};
             for (int l = 0; l < NUM_LAYERS; ++l) {
                 if (layers[l].gu_type != GGML_TYPE_Q4_K || layers[l].dn_type != GGML_TYPE_Q4_K) continue;
-                g_l_pre[0][l] = cap([&, l]() { capture_layer_pre_body(l, 1, false, false); });
-                g_l_pre[2][l] = cap([&, l]() { capture_layer_pre_body(l, 8, true,  false); });
-                if (l % 4 == 3) {
-                    g_l_pre[1][l] = cap([&, l]() { capture_layer_pre_body(l, 1, false, true); });
-                    g_l_pre[3][l] = cap([&, l]() { capture_layer_pre_body(l, 8, true,  true); });
-                } else {
-                    g_l_pre[1][l] = g_l_pre[0][l];
-                    g_l_pre[3][l] = g_l_pre[2][l];
+                for (int mb = 0; mb < 4; ++mb) {
+                    int bsz = LG_B[mb];
+                    bool isv = (bsz > 1);
+                    g_l_pre[mb * 2 + 0][l] = cap([&, l, bsz, isv]() { capture_layer_pre_body(l, bsz, isv, false); });
+                    if (l % 4 == 3) {
+                        g_l_pre[mb * 2 + 1][l] = cap([&, l, bsz, isv]() { capture_layer_pre_body(l, bsz, isv, true); });
+                    } else {
+                        g_l_pre[mb * 2 + 1][l] = g_l_pre[mb * 2 + 0][l];
+                    }
+                    g_l_moe[mb][l] = cap([&, l, bsz]() { capture_layer_moe_body(l, bsz); });
                 }
-                g_l_moe[0][l] = cap([&, l]() { capture_layer_moe_body(l, 1); });
-                g_l_moe[1][l] = cap([&, l]() { capture_layer_moe_body(l, 8); });
             }
             layer_graphs_captured = true;
         }
@@ -3729,7 +3734,7 @@ struct Qwen4IQEngine {
         int pl_win = 8; // AIMD adaptive lookup window (8 -> 16 -> 32 -> 64 -> 128 on full accept!)
         int ngram_cooldown = 0;
         const bool cold_adaptive = (use_cpu_cold_moe && vram_experts < total_experts && use_adaptive_spec);
-        static constexpr int T_GRID[4] = {4, 5, 6, 8};
+        static constexpr int T_GRID[3] = {4, 6, 8}; // Wave 101: 100% graph-covered adaptive verify grid!
         // Wave 72: Drop B=3 (sub-optimal due to fixed cold-MoE base latency), start at B=8!
         // E[A_T(p)] = (1 - p^T) / (1 - p), L(T) = lat_base + lat_slope * (T - 1)
         float p_ema = 0.76f;
@@ -3930,9 +3935,9 @@ struct Qwen4IQEngine {
                 if (n_acc == used_vt) {
                     cur_df_T = 8;
                 } else {
-                    int best_T = 5;
+                    int best_T = 6;
                     float best_tps = -1.0f;
-                    for (int i = 0; i < 4; ++i) {
+                    for (int i = 0; i < 3; ++i) {
                         int cand_T = T_GRID[i];
                         if (cand_T > 8) continue;
                         float ea = (1.0f - powf(p_ema, (float)cand_T)) / (1.0f - p_ema);
