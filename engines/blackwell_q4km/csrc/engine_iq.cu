@@ -307,8 +307,11 @@ struct Qwen4IQEngine {
     bool     stage_cache_active = false;
     bool     use_stage_decode_cache = true;
     cudaStream_t exp_copy_stream = nullptr;
+    cudaStream_t prefetch_stream = nullptr;
     cudaEvent_t  ev_stage_done   = nullptr;
     cudaEvent_t  ev_moe_done     = nullptr;
+    std::array<cudaEvent_t, NUM_LAYERS> ev_pf_layer{};
+    std::array<bool, NUM_LAYERS> pf_layer_pending{};
     bool use_async_pf_stage      = true;
     bool use_dynamic_residency   = true;
     bool use_cpu_cold_moe        = true;
@@ -767,7 +770,12 @@ struct Qwen4IQEngine {
     ) {
         CUDA_CHECK(cudaStreamCreate(&stream));
         CUDA_CHECK(cudaStreamCreateWithFlags(&exp_copy_stream, cudaStreamNonBlocking));
+        CUDA_CHECK(cudaStreamCreateWithFlags(&prefetch_stream, cudaStreamNonBlocking));
         CUDA_CHECK(cudaEventCreateWithFlags(&ev_stage_done, cudaEventDisableTiming));
+        for (int l = 0; l < NUM_LAYERS; ++l) {
+            CUDA_CHECK(cudaEventCreateWithFlags(&ev_pf_layer[l], cudaEventDisableTiming));
+            pf_layer_pending[l] = false;
+        }
         CUDA_CHECK(cudaEventCreateWithFlags(&ev_moe_done, cudaEventDisableTiming));
         if (max_slots > 1) use_async_pf_stage = false;
         if (const char* e = std::getenv("BW_ASYNC_PF_STAGE")) use_async_pf_stage = (atoi(e) != 0);
@@ -2228,6 +2236,95 @@ struct Qwen4IQEngine {
         }
     }
 
+    // Wave 87: Inter-layer async expert prefetch into d_exp_stage overlapped with CPU cold AVX-VNNI
+    void prefetch_layer_stage_async(int cur_l, int target_l, int max_k = 2) {
+        if (!use_dynamic_residency || !stage_cache_active || stage_cache_slots.empty() || !use_stage_decode_cache) return;
+        if (target_l < 0 || target_l >= NUM_LAYERS) return;
+        auto& lw = layers[target_l];
+        if (!lw.d_exp_ptrs_gpu_only) return;
+        const int cap_slots = (int)stage_cache_slots.size();
+
+        // Pick top max_k hottest cold DDR5 experts for target_l not yet in VRAM or stage
+        int best_e[4] = {-1, -1, -1, -1};
+        uint32_t best_sc[4] = {0, 0, 0, 0};
+        const uint32_t* lshort = h_exp_short.data() + (size_t)target_l * NUM_EXPERTS;
+        const uint32_t* lhist  = h_exp_hist.data()  + (size_t)target_l * NUM_EXPERTS;
+        for (int e = 0; e < NUM_EXPERTS; ++e) {
+            if (lw.in_vram[e] || lw.is_nvme[e] || stage_slot_of[target_l * NUM_EXPERTS + e] >= 0) continue;
+            if (lw.h_cold_host_ptrs[e] == nullptr) continue;
+            uint32_t sc = lshort[e] * 2u + (lhist[e] >> 3);
+            if (sc < 8u) continue;
+            int min_i = 0;
+            for (int k = 1; k < max_k; ++k) if (best_sc[k] < best_sc[min_i]) min_i = k;
+            if (sc > best_sc[min_i]) { best_sc[min_i] = sc; best_e[min_i] = e; }
+        }
+
+        int copied = 0;
+        int dirty_layers[8];
+        int n_dirty = 0;
+        auto add_dirty = [&](int dl) {
+            for (int i = 0; i < n_dirty; ++i) if (dirty_layers[i] == dl) return;
+            if (n_dirty < 8) dirty_layers[n_dirty++] = dl;
+        };
+
+        for (int k = 0; k < max_k; ++k) {
+            int e = best_e[k];
+            if (e < 0) continue;
+            uint32_t cand_sc = best_sc[k];
+            int si = -1;
+            uint32_t min_sc = UINT32_MAX;
+            for (int s_idx = 0; s_idx < cap_slots; ++s_idx) {
+                const auto& csl = stage_cache_slots[s_idx];
+                // Never evict slots belonging to cur_l, cur_l+1, or target_l (race-free!)
+                if (csl.layer == cur_l || csl.layer == cur_l + 1 || csl.layer == target_l) continue;
+                if (csl.off + lw.blob_bytes > exp_stage_cap) continue;
+                uint32_t sc = (csl.layer < 0 || layers[csl.layer].in_vram[csl.exp])
+                    ? 0u
+                    : (h_exp_short[(size_t)csl.layer * NUM_EXPERTS + csl.exp] * 2u +
+                       (h_exp_hist[(size_t)csl.layer * NUM_EXPERTS + csl.exp] >> 3));
+                if (sc < min_sc) {
+                    min_sc = sc;
+                    si = s_idx;
+                    if (min_sc == 0) break;
+                }
+            }
+            if (si < 0 || min_sc >= cand_sc) continue;
+            auto& sl = stage_cache_slots[si];
+            if (sl.layer >= 0) {
+                int ol = sl.layer, oe = sl.exp;
+                stage_slot_of[ol * NUM_EXPERTS + oe] = -1;
+                auto& olw = layers[ol];
+                if (!olw.in_vram[oe] && !olw.is_nvme[oe]) {
+                    olw.h_cold_host_ptrs[oe] = h_exp_uva + (size_t)(olw.h_ptrs[oe] - d_exp_uva_dev);
+                }
+                if (olw.d_exp_ptrs_gpu_only) {
+                    olw.h_ptrs_gpu_only[oe] = olw.in_vram[oe] ? olw.h_ptrs[oe] : nullptr;
+                }
+                add_dirty(ol);
+            }
+            const uint8_t* hsrc = h_exp_uva + (size_t)(lw.h_ptrs[e] - d_exp_uva_dev);
+            CUDA_CHECK(cudaMemcpyAsync(d_exp_stage + sl.off, hsrc, lw.blob_bytes, cudaMemcpyHostToDevice, prefetch_stream));
+            sl.layer = target_l;
+            sl.exp = e;
+            stage_slot_of[target_l * NUM_EXPERTS + e] = si;
+            lw.h_cold_host_ptrs[e] = nullptr;
+            lw.h_ptrs_gpu_only[e] = d_exp_stage + sl.off;
+            add_dirty(target_l);
+            copied++;
+        }
+        if (copied > 0) {
+            for (int i = 0; i < n_dirty; ++i) {
+                int dl = dirty_layers[i];
+                if (layers[dl].d_exp_ptrs_gpu_only) {
+                    CUDA_CHECK(cudaMemcpyAsync(layers[dl].d_exp_ptrs_gpu_only, layers[dl].h_ptrs_gpu_only.data(),
+                                               NUM_EXPERTS * sizeof(uint8_t*), cudaMemcpyHostToDevice, prefetch_stream));
+                }
+                CUDA_CHECK(cudaEventRecord(ev_pf_layer[dl], prefetch_stream));
+                pf_layer_pending[dl] = true;
+            }
+        }
+    }
+
     void forward_target_body(int B, bool is_verify, bool use_sparse, const int* pos_ptr, int pos_imm, bool run_lm_head, bool is_multi_slot = false) {
         // Exact verify path (is_verify || B <= 64) guarantees 100% 0-DIFF across T=1, 8, 16, 32, 64, 128!
         // Prefill path (!is_verify && B > 64) uses 114-TFLOPS FP16-TC cuBLAS + Chunk-64 WY + 64-tok INT8-TC MoE!
@@ -2542,6 +2639,10 @@ struct Qwen4IQEngine {
             matmul_iq(lw.moe_sh_d, d_sh_act, need_dense_q8 ? d_q8_512 : nullptr, d_sh_out, B, false, false, exact_path);
 
             // MoE Routed Experts (Wave 59: Hybrid GPU-GDDR7 Hot + 16-Thread AVX2-DDR5 CPU Cold!)
+            if (do_cpu_cold && pf_layer_pending[l]) {
+                CUDA_CHECK(cudaStreamWaitEvent(stream, ev_pf_layer[l], 0));
+                pf_layer_pending[l] = false;
+            }
             const uint8_t** dec_ptrs = do_cpu_cold ? lw.d_exp_ptrs_gpu_only : lw.d_exp_ptrs;
             if (B == 1) {
                 #define CALL_MOE_GU_T1(GT) k_moe_gu_silu_q8_t1<GT><<<dim3(8, 16), 256, 0, stream>>>(dec_ptrs, d_topk_ids, d_q8_2048, d_moe_inter_q8, lw.gu_row_bytes, lw.up_off)
@@ -2677,6 +2778,9 @@ struct Qwen4IQEngine {
                     prof_uniq_cold_total  += (uint64_t)n_cg;
                     prof_cold_bytes_total += (uint64_t)n_cg * lw.blob_bytes;
                 }
+                if (l + 2 < NUM_LAYERS) {
+                    prefetch_layer_stage_async(l, l + 2, 2);
+                }
                 if (n_cg > 0) {
                     cpu_eval_cold_q4k_layer(
                         cgroups, n_cg,
@@ -2709,6 +2813,16 @@ struct Qwen4IQEngine {
                     cvec_v, cvec_s, next_nw, d_normed, (l + 1 < NUM_LAYERS) ? d_q8_8192 : nullptr);
             }
             if (do_prof) { CUDA_CHECK(cudaStreamSynchronize(stream)); double t = now_sec(); prof_combine_ms += (t - pt0) * 1e3; pt0 = t; }
+        }
+
+        // Wave 87: Ensure any evicted lower-layer pointer updates on prefetch_stream complete before next step
+        bool any_pf = false;
+        for (int l = 0; l < NUM_LAYERS; ++l) {
+            if (pf_layer_pending[l]) { any_pf = true; pf_layer_pending[l] = false; }
+        }
+        if (any_pf) {
+            CUDA_CHECK(cudaEventRecord(ev_stage_done, prefetch_stream));
+            CUDA_CHECK(cudaStreamWaitEvent(stream, ev_stage_done, 0));
         }
 
         // Final Output HC Collapse (all B tokens on verify, or last 1 token on prefill/T=1!)
