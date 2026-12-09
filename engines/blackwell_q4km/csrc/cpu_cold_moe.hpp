@@ -641,7 +641,8 @@ public:
 
     void init(int req_threads) {
         int clamped = std::max(1, std::min(MAX_THREADS, req_threads));
-        if (n_threads == clamped) return;
+        // Persistent grow-only pool: never tear down & respawn pinned workers when a smaller item count arrives.
+        if (n_threads >= clamped) return;
         stop();
         n_threads = clamped;
         discovered_cpus = discover_physical_cpus(n_threads);
@@ -719,18 +720,36 @@ public:
                     xqs[t] = x_qs[tk]; xds[t] = x_d[tk]; xss[t] = x_s[tk];
                 }
                 // 1. Gate + Up + SiLU (Wave 67B: 2-row zero-spill fused Gate+Up per xqs load!)
-                for (int r = 0; r < 512; ++r) {
-                    if (r + 1 < 512) {
-                        _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + (size_t)(r + 1) * gu_row_bytes), _MM_HINT_T0);
-                        _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + up_off + (size_t)(r + 1) * gu_row_bytes), _MM_HINT_T0);
+                if (M == 1) {
+                    for (int r = 0; r < 512; r += 2) {
+                        if (r + 2 < 512) {
+                            _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + (size_t)(r + 2) * gu_row_bytes), _MM_HINT_T0);
+                            _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + up_off + (size_t)(r + 2) * gu_row_bytes), _MM_HINT_T0);
+                        }
+                        float d4[4];
+                        cpu_dot_q4k_4rows_m1(
+                            reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + (size_t)(r + 0) * gu_row_bytes),
+                            reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + (size_t)(r + 1) * gu_row_bytes),
+                            reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + up_off + (size_t)(r + 0) * gu_row_bytes),
+                            reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + up_off + (size_t)(r + 1) * gu_row_bytes),
+                            xqs[0], xds[0], xss[0], 8, d4);
+                        local_gu[0][r + 0] = (d4[0] / (1.0f + expf(-d4[0]))) * d4[2];
+                        local_gu[0][r + 1] = (d4[1] / (1.0f + expf(-d4[1]))) * d4[3];
                     }
-                    float gv[16], uv[16];
-                    cpu_dot_q4k_2rows_fast(
-                        reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + (size_t)r * gu_row_bytes),
-                        reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + up_off + (size_t)r * gu_row_bytes),
-                        xqs, xds, xss, M, 8, gv, uv);
-                    for (int t = 0; t < M; ++t) {
-                        local_gu[t][r] = (gv[t] / (1.0f + expf(-gv[t]))) * uv[t];
+                } else {
+                    for (int r = 0; r < 512; ++r) {
+                        if (r + 1 < 512) {
+                            _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + (size_t)(r + 1) * gu_row_bytes), _MM_HINT_T0);
+                            _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + up_off + (size_t)(r + 1) * gu_row_bytes), _MM_HINT_T0);
+                        }
+                        float gv[16], uv[16];
+                        cpu_dot_q4k_2rows_fast(
+                            reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + (size_t)r * gu_row_bytes),
+                            reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + up_off + (size_t)r * gu_row_bytes),
+                            xqs, xds, xss, M, 8, gv, uv);
+                        for (int t = 0; t < M; ++t) {
+                            local_gu[t][r] = (gv[t] / (1.0f + expf(-gv[t]))) * uv[t];
+                        }
                     }
                 }
                 // 2. Quantize in L1 cache
@@ -784,18 +803,36 @@ public:
                     int tk = grp.jobs[t].tok;
                     xqs[t] = x_qs[tk]; xds[t] = x_d[tk]; xss[t] = x_s[tk];
                 }
-                for (int r = r0; r < r0 + 32; ++r) {
-                    if (r + 2 < r0 + 32) {
-                        _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + (size_t)(r + 2) * gu_row_bytes), _MM_HINT_T0);
-                        _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + up_off + (size_t)(r + 2) * gu_row_bytes), _MM_HINT_T0);
+                if (M == 1) {
+                    for (int r = r0; r < r0 + 32; r += 2) {
+                        if (r + 2 < r0 + 32) {
+                            _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + (size_t)(r + 2) * gu_row_bytes), _MM_HINT_T0);
+                            _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + up_off + (size_t)(r + 2) * gu_row_bytes), _MM_HINT_T0);
+                        }
+                        float d4[4];
+                        cpu_dot_q4k_4rows_m1(
+                            reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + (size_t)(r + 0) * gu_row_bytes),
+                            reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + (size_t)(r + 1) * gu_row_bytes),
+                            reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + up_off + (size_t)(r + 0) * gu_row_bytes),
+                            reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + up_off + (size_t)(r + 1) * gu_row_bytes),
+                            xqs[0], xds[0], xss[0], 8, d4);
+                        gu_act[g][0][r + 0] = (d4[0] / (1.0f + expf(-d4[0]))) * d4[2];
+                        gu_act[g][0][r + 1] = (d4[1] / (1.0f + expf(-d4[1]))) * d4[3];
                     }
-                    float gv[16], uv[16];
-                    cpu_dot_q4k_2rows_fast(
-                        reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + (size_t)r * gu_row_bytes),
-                        reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + up_off + (size_t)r * gu_row_bytes),
-                        xqs, xds, xss, M, 8, gv, uv);
-                    for (int t = 0; t < M; ++t) {
-                        gu_act[g][t][r] = (gv[t] / (1.0f + expf(-gv[t]))) * uv[t];
+                } else {
+                    for (int r = r0; r < r0 + 32; ++r) {
+                        if (r + 2 < r0 + 32) {
+                            _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + (size_t)(r + 2) * gu_row_bytes), _MM_HINT_T0);
+                            _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + up_off + (size_t)(r + 2) * gu_row_bytes), _MM_HINT_T0);
+                        }
+                        float gv[16], uv[16];
+                        cpu_dot_q4k_2rows_fast(
+                            reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + (size_t)r * gu_row_bytes),
+                            reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + up_off + (size_t)r * gu_row_bytes),
+                            xqs, xds, xss, M, 8, gv, uv);
+                        for (int t = 0; t < M; ++t) {
+                            gu_act[g][t][r] = (gv[t] / (1.0f + expf(-gv[t]))) * uv[t];
+                        }
                     }
                 }
                 if (gu_rem[g].fetch_sub(1, std::memory_order_acq_rel) == 1) {
