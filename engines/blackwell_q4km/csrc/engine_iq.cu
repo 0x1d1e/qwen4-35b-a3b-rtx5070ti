@@ -173,6 +173,9 @@ struct LayerWeightsIQ {
     std::array<const uint8_t*, NUM_EXPERTS> h_ptrs{};
     std::array<const uint8_t*, NUM_EXPERTS> h_ptrs_staged{};
     std::array<bool, NUM_EXPERTS> in_vram{};
+    std::array<bool, NUM_EXPERTS> is_nvme{};
+    std::array<size_t, NUM_EXPERTS> nvme_stage_off{};
+    uint64_t exp_file_off = 0;
     const uint8_t** d_exp_ptrs_gpu_only = nullptr;
     std::array<const uint8_t*, NUM_EXPERTS> h_cold_host_ptrs{};
 };
@@ -397,6 +400,19 @@ struct Qwen4IQEngine {
     int64_t  h_ple_mult[3]  = {};
     int64_t  h_ple_offs[16] = {};
     int64_t  h_ple_vsz[16]  = {};
+    // Wave 73: Tier-4 NVMe O_DIRECT cold-expert offloading + 256-slot (432 MiB) aligned cache
+    int      nvme_cold_pct  = 13; // default 13% coldest experts on NVMe O_DIRECT when ram_cap_mb <= 15360
+    int      exp_direct_fd  = -1;
+    bool     exp_direct_io  = false;
+    static constexpr size_t NVME_EXP_SLOTS = 512;
+    std::array<uint8_t, 128> nvme_set_rr{}; // 256 * 1.69 MiB = 432 MiB
+    struct NvmeExpSlot { int32_t layer = -1; int32_t exp = -1; };
+    std::vector<NvmeExpSlot> nvme_exp_slots;
+    uint8_t* nvme_exp_data  = nullptr;
+    size_t   nvme_slot_bytes = 0;
+    uint8_t* nvme_dio_tmp   = nullptr;
+    size_t   nvme_dio_cap   = 0;
+    uint64_t nvme_exp_misses = 0;
     static constexpr size_t PLE_CACHE_BITS  = 18; // 262,144 slots * 80 B = 20.0 MiB (extra 140 MiB RAM headroom!)
     static constexpr size_t PLE_CACHE_SLOTS = (1ULL << PLE_CACHE_BITS);
     struct PleCacheEntry { int64_t row; block_iq4_nl blks[4]; };
@@ -773,6 +789,8 @@ struct Qwen4IQEngine {
         if (const char* e = std::getenv("BW_CPU_THREADS")) { int v = atoi(e); if (v >= 1 && v <= 12) cpu_cold_threads = v; else if (v > 12) cpu_cold_threads = 12; }
         if (const char* e = std::getenv("BW_ADAPTIVE_SPEC")) use_adaptive_spec = (atoi(e) != 0);
         if (const char* e = std::getenv("BW_GPU_COLD_PCT")) { int v = atoi(e); if (v >= 0 && v <= 100) gpu_cold_pct = v; }
+        nvme_cold_pct = (ram_cap_mb <= 15360) ? 13 : 0;
+        if (const char* e = std::getenv("BW_NVME_COLD_PCT")) { int v = atoi(e); if (v >= 0 && v <= 60) nvme_cold_pct = v; }
         if (gpu_cold_pct < 0) gpu_cold_pct = 0;
         CUDA_CHECK(cudaHostAlloc(&h_cold_topk_ids, 16 * 8 * sizeof(int), cudaHostAllocDefault));
         CUDA_CHECK(cudaHostAlloc(&h_cold_topk_w,   16 * 8 * sizeof(float), cudaHostAllocDefault));
@@ -1267,19 +1285,42 @@ struct Qwen4IQEngine {
         size_t stage_reserve = (use_async_pf_stage && total_exp_bytes_all > avail_for_exp) ? (384ULL << 20) : 0;
         size_t eff_avail_exp = (avail_for_exp > stage_reserve) ? (avail_for_exp - stage_reserve) : avail_for_exp;
 
-        // Partition experts into VRAM vs UVA RAM
+        // Partition experts into VRAM, UVA RAM, and Tier-4 NVMe O_DIRECT (coldest nvme_cold_pct%)
         std::vector<bool> in_vram(NUM_LAYERS * NUM_EXPERTS, false);
+        std::vector<bool> is_nvme_all(NUM_LAYERS * NUM_EXPERTS, false);
         size_t vram_exp_bytes = 0, uva_exp_bytes = 0;
         vram_experts = 0;
+        int total_exp_all = (int)order.size();
+        int nvme_quota = (total_exp_all * nvme_cold_pct) / 100;
+        int nvme_start_idx = total_exp_all - nvme_quota;
+        int ord_idx = 0;
         for (const auto& le : order) {
             size_t bsz = align256(layers[le.first].blob_bytes);
             if (vram_exp_bytes + bsz <= eff_avail_exp) {
                 in_vram[le.first * 256 + le.second] = true;
                 vram_exp_bytes += bsz;
                 vram_experts++;
+            } else if (ord_idx >= nvme_start_idx && nvme_quota > 0) {
+                is_nvme_all[le.first * 256 + le.second] = true;
             } else {
                 uva_exp_bytes += bsz;
             }
+            ord_idx++;
+        }
+        if (nvme_quota > 0) {
+            exp_direct_fd = open(model_path.c_str(), O_RDONLY | O_DIRECT);
+            exp_direct_io = (exp_direct_fd >= 0);
+            if (!exp_direct_io) exp_direct_fd = open(model_path.c_str(), O_RDONLY);
+            size_t max_b = 0;
+            for (int l = 0; l < NUM_LAYERS; ++l) max_b = std::max(max_b, align256(layers[l].blob_bytes));
+            nvme_slot_bytes = (max_b + 4095ULL) & ~4095ULL;
+            nvme_exp_slots.assign(NVME_EXP_SLOTS, NvmeExpSlot{-1, -1});
+            nvme_exp_data = reinterpret_cast<uint8_t*>(aligned_alloc(4096, NVME_EXP_SLOTS * nvme_slot_bytes));
+            nvme_dio_cap = nvme_slot_bytes + 8192;
+            nvme_dio_tmp = reinterpret_cast<uint8_t*>(aligned_alloc(4096, nvme_dio_cap));
+            printf("Tier-4 NVMe cold experts: %d/%d (%s, %.1f MiB cache)\n",
+                   nvme_quota, total_exp_all, exp_direct_io ? "O_DIRECT" : "pread",
+                   (NVME_EXP_SLOTS * nvme_slot_bytes) / 1048576.0);
         }
 
         // Compute max cold slab size across layers
@@ -1311,6 +1352,7 @@ struct Qwen4IQEngine {
         for (int l = 0; l < NUM_LAYERS; ++l) {
             std::string bname = "L" + std::to_string(l) + ".moe.blobs";
             const auto& e_ent = mf.entry(bname);
+            layers[l].exp_file_off = e_ent.offset;
             if (layer_buf.size() < e_ent.nbytes) layer_buf.resize(e_ent.nbytes);
             mf.read_tensor_host(bname, layer_buf.data());
             size_t bsz = layers[l].blob_bytes;
@@ -1320,33 +1362,45 @@ struct Qwen4IQEngine {
             for (int e = 0; e < NUM_EXPERTS; ++e) {
                 const uint8_t* src = layer_buf.data() + (size_t)e * bsz;
                 layers[l].in_vram[e] = in_vram[l * 256 + e];
+                layers[l].is_nvme[e] = is_nvme_all[l * 256 + e];
                 if (in_vram[l * 256 + e]) {
                     CUDA_CHECK(cudaMemcpy(d_exp_vram + v_cur, src, bsz, cudaMemcpyHostToDevice));
                     layers[l].h_ptrs[e] = d_exp_vram + v_cur;
                     layers[l].h_ptrs_staged[e] = d_exp_vram + v_cur;
                     v_cur += bsz_a;
-                } else {
+                } else if (!layers[l].is_nvme[e]) {
                     memcpy(h_exp_uva + u_cur, src, bsz);
                     layers[l].h_ptrs[e] = d_exp_uva_dev + u_cur;
                     layers[l].h_ptrs_staged[e] = (d_exp_stage != nullptr) ? (d_exp_stage + local_cold) : (d_exp_uva_dev + u_cur);
                     u_cur += bsz_a;
                     local_cold += bsz_a;
+                } else {
+                    layers[l].h_ptrs[e] = nullptr;
+                    layers[l].h_ptrs_staged[e] = nullptr;
                 }
             }
             layers[l].cold_bytes = local_cold;
+            size_t nvme_off_cur = local_cold;
+            for (int e = 0; e < NUM_EXPERTS; ++e) {
+                if (layers[l].is_nvme[e]) {
+                    layers[l].nvme_stage_off[e] = nvme_off_cur;
+                    layers[l].h_ptrs_staged[e] = (d_exp_stage != nullptr) ? (d_exp_stage + nvme_off_cur) : nullptr;
+                    nvme_off_cur += bsz_a;
+                }
+            }
             CUDA_CHECK(cudaMalloc(&layers[l].d_exp_ptrs, NUM_EXPERTS * sizeof(uint8_t*)));
             CUDA_CHECK(cudaMemcpy(layers[l].d_exp_ptrs, layers[l].h_ptrs.data(), NUM_EXPERTS * sizeof(uint8_t*), cudaMemcpyHostToDevice));
             CUDA_CHECK(cudaMalloc(&layers[l].d_exp_ptrs_staged, NUM_EXPERTS * sizeof(uint8_t*)));
             CUDA_CHECK(cudaMemcpy(layers[l].d_exp_ptrs_staged, layers[l].h_ptrs_staged.data(), NUM_EXPERTS * sizeof(uint8_t*), cudaMemcpyHostToDevice));
             std::array<const uint8_t*, NUM_EXPERTS> gpu_only{};
             int cold_seen = 0, cold_total = 0;
-            for (int e = 0; e < NUM_EXPERTS; ++e) if (!layers[l].in_vram[e]) cold_total++;
+            for (int e = 0; e < NUM_EXPERTS; ++e) if (!layers[l].in_vram[e] && !layers[l].is_nvme[e]) cold_total++;
             int gpu_uva_quota = (cold_total * gpu_cold_pct) / 100;
             // Assign warmest cold experts (by profile order) to GPU PCIe+L2 Tier 2, rest to CPU AVX-VNNI Tier 3!
             std::array<bool, NUM_EXPERTS> is_gpu_uva{};
             if (gpu_uva_quota > 0) {
                 for (const auto& le : order) {
-                    if (le.first == l && !layers[l].in_vram[le.second]) {
+                    if (le.first == l && !layers[l].in_vram[le.second] && !layers[l].is_nvme[le.second]) {
                         if (cold_seen < gpu_uva_quota) is_gpu_uva[le.second] = true;
                         cold_seen++;
                     }
@@ -1356,9 +1410,12 @@ struct Qwen4IQEngine {
                 if (layers[l].in_vram[e] || is_gpu_uva[e]) {
                     gpu_only[e] = layers[l].h_ptrs[e];
                     layers[l].h_cold_host_ptrs[e] = nullptr;
-                } else {
+                } else if (!layers[l].is_nvme[e]) {
                     gpu_only[e] = nullptr;
                     layers[l].h_cold_host_ptrs[e] = h_exp_uva + (size_t)(layers[l].h_ptrs[e] - d_exp_uva_dev);
+                } else {
+                    gpu_only[e] = nullptr;
+                    layers[l].h_cold_host_ptrs[e] = nullptr; // loaded on demand via Tier-4 NVMe O_DIRECT
                 }
             }
             CUDA_CHECK(cudaMalloc(&layers[l].d_exp_ptrs_gpu_only, NUM_EXPERTS * sizeof(uint8_t*)));
@@ -1817,12 +1874,47 @@ struct Qwen4IQEngine {
     }
 
     // Wave 65: Repurpose idle d_exp_stage slab (~332 MiB) during decode as dynamic hot-expert VRAM cache (0 extra VRAM!)
+    const uint8_t* get_nvme_cold_expert(int l, int e) {
+        size_t set_idx = (((uint64_t)(l * NUM_EXPERTS + e) * 11400714819323198485ULL) >> 57) & 127;
+        size_t base = set_idx * 4;
+        for (size_t w = 0; w < 4; ++w) {
+            auto& sl = nvme_exp_slots[base + w];
+            if (sl.layer == l && sl.exp == e) return nvme_exp_data + (base + w) * nvme_slot_bytes;
+        }
+        size_t victim = 0;
+        for (size_t w = 0; w < 4; ++w) {
+            if (nvme_exp_slots[base + w].layer < 0) { victim = w; goto found_v; }
+        }
+        victim = nvme_set_rr[set_idx] & 3;
+        nvme_set_rr[set_idx] = (uint8_t)((victim + 1) & 3);
+    found_v:
+        size_t idx = base + victim;
+        auto& sl = nvme_exp_slots[idx];
+        uint8_t* dst = nvme_exp_data + idx * nvme_slot_bytes;
+        size_t bsz = layers[l].blob_bytes;
+        uint64_t foff = layers[l].exp_file_off + (uint64_t)e * bsz;
+        if (exp_direct_io) {
+            constexpr uint64_t ALIGN = 4096;
+            uint64_t a_off = foff & ~(ALIGN - 1);
+            size_t head = (size_t)(foff - a_off);
+            size_t a_len = (head + bsz + ALIGN - 1) & ~(ALIGN - 1);
+            ssize_t got = pread(exp_direct_fd, nvme_dio_tmp, a_len, (off_t)a_off);
+            if (got >= (ssize_t)(head + bsz)) memcpy(dst, nvme_dio_tmp + head, bsz);
+        } else {
+            ssize_t got = pread(exp_direct_fd, dst, bsz, (off_t)foff); (void)got;
+        }
+        sl.layer = l;
+        sl.exp = e;
+        nvme_exp_misses++;
+        return dst;
+    }
+
     void evict_stage_decode_cache() {
         if (!stage_cache_active) return;
         std::array<bool, NUM_LAYERS> dirty{};
         for (const auto& s : stage_cache_slots) {
             auto& lw = layers[s.layer];
-            if (!lw.in_vram[s.exp]) {
+            if (!lw.in_vram[s.exp] && !lw.is_nvme[s.exp]) {
                 lw.h_cold_host_ptrs[s.exp] = h_exp_uva + (size_t)(lw.h_ptrs[s.exp] - d_exp_uva_dev);
                 dirty[s.layer] = true;
             }
@@ -1865,7 +1957,7 @@ struct Qwen4IQEngine {
             std::vector<uint8_t> seen(NUM_LAYERS * NUM_EXPERTS, 0);
             for (const auto& p : cands) seen[p.first * NUM_EXPERTS + p.second] = 1;
             for (const auto& le : expert_init_order) {
-                if (!layers[le.first].in_vram[le.second] && !seen[le.first * NUM_EXPERTS + le.second]) {
+                if (!layers[le.first].in_vram[le.second] && !layers[le.first].is_nvme[le.second] && !seen[le.first * NUM_EXPERTS + le.second]) {
                     cands.push_back(le);
                     seen[le.first * NUM_EXPERTS + le.second] = 1;
                     if (cands.size() >= 320) break;
@@ -1882,6 +1974,7 @@ struct Qwen4IQEngine {
         }
         for (const auto& le : cands) {
             auto& lw = layers[le.first];
+            if (lw.in_vram[le.second] || lw.is_nvme[le.second]) continue;
             size_t bsz = lw.blob_bytes;
             size_t bsz_a = align256(bsz);
             if (off + bsz_a > exp_stage_cap) break;
@@ -1957,6 +2050,7 @@ struct Qwen4IQEngine {
             if (already_cached[key]) continue;
             int l = key / NUM_EXPERTS, e = key % NUM_EXPERTS;
             auto& lw = layers[l];
+            if (lw.in_vram[e] || lw.is_nvme[e]) continue;
             int si = free_slots[fi++];
             size_t off = stage_cache_slots[si].off;
             if (off + lw.blob_bytes > exp_stage_cap) continue;
@@ -2030,16 +2124,29 @@ struct Qwen4IQEngine {
             }
         };
 
-        if (!exact_path && use_async_pf_stage && d_exp_stage != nullptr && stage_cache_active) {
+        bool do_stage_prefill = (!exact_path || (B > 16 && exp_direct_fd >= 0)) && use_async_pf_stage && d_exp_stage != nullptr;
+        if (do_stage_prefill && stage_cache_active) {
             evict_stage_decode_cache();
         }
         bool stage_busy = false;
         for (int l = 0; l < NUM_LAYERS; ++l) {
             const auto& lw = layers[l];
-            bool stage_this_layer = (!exact_path && use_async_pf_stage && d_exp_stage != nullptr && lw.cold_bytes > 0);
+            bool stage_this_layer = (do_stage_prefill && (lw.cold_bytes > 0 || exp_direct_fd >= 0));
             if (stage_this_layer) {
-                if (stage_busy) CUDA_CHECK(cudaStreamWaitEvent(exp_copy_stream, ev_moe_done, 0));
-                CUDA_CHECK(cudaMemcpyAsync(d_exp_stage, h_exp_uva + lw.cold_uva_off, lw.cold_bytes, cudaMemcpyHostToDevice, exp_copy_stream));
+                if (stage_busy) {
+                    CUDA_CHECK(cudaStreamWaitEvent(exp_copy_stream, ev_moe_done, 0));
+                    if (exp_direct_fd >= 0) CUDA_CHECK(cudaEventSynchronize(ev_moe_done));
+                }
+                if (lw.cold_bytes > 0)
+                    CUDA_CHECK(cudaMemcpyAsync(d_exp_stage, h_exp_uva + lw.cold_uva_off, lw.cold_bytes, cudaMemcpyHostToDevice, exp_copy_stream));
+                if (exp_direct_fd >= 0) {
+                    for (int e = 0; e < NUM_EXPERTS; ++e) {
+                        if (lw.is_nvme[e]) {
+                            const uint8_t* hp = get_nvme_cold_expert(l, e);
+                            CUDA_CHECK(cudaMemcpy(d_exp_stage + lw.nvme_stage_off[e], hp, lw.blob_bytes, cudaMemcpyHostToDevice));
+                        }
+                    }
+                }
                 CUDA_CHECK(cudaEventRecord(ev_stage_done, exp_copy_stream));
             }
 
@@ -2307,21 +2414,30 @@ struct Qwen4IQEngine {
                     use_wl ? d_tile_cnt : nullptr, use_wl ? d_n_tiles : nullptr);
                 int max_exp_grid = (B <= 8) ? 64 : ((B <= 16) ? 128 : 256);
                 if (exact_path) {
+                    const uint8_t** exact_ptrs = dec_ptrs;
+                    if (stage_this_layer) {
+                        CUDA_CHECK(cudaStreamWaitEvent(stream, ev_stage_done, 0));
+                        exact_ptrs = lw.d_exp_ptrs_staged;
+                    }
                     if (B <= 16) {
-                        #define CALL_MOE_GU_GRP(GT) k_moe_gu_silu_q8_grouped_v2<GT><<<dim3(max_exp_grid, 16), 256, 0, stream>>>(dec_ptrs, d_act_exp, d_n_act, d_exp_off, d_sorted_tok, d_q8_2048, d_moe_inter_q8, lw.gu_row_bytes, lw.up_off)
+                        #define CALL_MOE_GU_GRP(GT) k_moe_gu_silu_q8_grouped_v2<GT><<<dim3(max_exp_grid, 16), 256, 0, stream>>>(exact_ptrs, d_act_exp, d_n_act, d_exp_off, d_sorted_tok, d_q8_2048, d_moe_inter_q8, lw.gu_row_bytes, lw.up_off)
                         DISPATCH_GGML_TYPE(lw.gu_type, CALL_MOE_GU_GRP);
                         #undef CALL_MOE_GU_GRP
                     } else {
-                        #define CALL_MOE_GU_PF8(GT) k_moe_gu_silu_q8_pf<GT><<<dim3(max_exp_grid, 16), 256, 0, stream>>>(lw.d_exp_ptrs, d_act_exp, d_n_act, d_exp_off, d_sorted_tok, d_q8_2048, d_moe_inter_q8, lw.gu_row_bytes, lw.up_off)
+                        #define CALL_MOE_GU_PF8(GT) k_moe_gu_silu_q8_pf<GT><<<dim3(max_exp_grid, 16), 256, 0, stream>>>(exact_ptrs, d_act_exp, d_n_act, d_exp_off, d_sorted_tok, d_q8_2048, d_moe_inter_q8, lw.gu_row_bytes, lw.up_off)
                         DISPATCH_GGML_TYPE(lw.gu_type, CALL_MOE_GU_PF8);
                         #undef CALL_MOE_GU_PF8
                     }
                     #define CALL_MOE_DN_GRP(GT) do { \
                         constexpr int RPHW = 2; \
-                        k_moe_down_grouped_mr<GT, RPHW><<<dim3(max_exp_grid, HIDDEN_SIZE / (8 * RPHW)), 128, 0, stream>>>(dec_ptrs, d_act_exp, d_n_act, d_exp_off, d_sorted_tok, d_sorted_slot, d_topk_w, d_moe_inter_q8, d_moe_part8, lw.dn_row_bytes, lw.dn_off); \
+                        k_moe_down_grouped_mr<GT, RPHW><<<dim3(max_exp_grid, HIDDEN_SIZE / (8 * RPHW)), 128, 0, stream>>>(exact_ptrs, d_act_exp, d_n_act, d_exp_off, d_sorted_tok, d_sorted_slot, d_topk_w, d_moe_inter_q8, d_moe_part8, lw.dn_row_bytes, lw.dn_off); \
                     } while (0)
                     DISPATCH_GGML_TYPE(lw.dn_type, CALL_MOE_DN_GRP);
                     #undef CALL_MOE_DN_GRP
+                    if (stage_this_layer) {
+                        CUDA_CHECK(cudaEventRecord(ev_moe_done, stream));
+                        stage_busy = true;
+                    }
                 } else {
                     // Blackwell sm_120a Prefill (B > 64): Async H2D Staged 64-Token Work-Tile INT8-TC Q4_K MoE!
                     const uint8_t** pf_ptrs = lw.d_exp_ptrs;
@@ -2371,13 +2487,15 @@ struct Qwen4IQEngine {
                     for (int sl = 0; sl < 8; ++sl) {
                         int eid = h_cold_topk_ids[t * 8 + sl];
                         if ((unsigned)eid < (unsigned)NUM_EXPERTS && !step_seen[eid]) { step_seen[eid] = 1; lhist[eid]++; lshort[eid] += 4; }
-                        if (lw.h_cold_host_ptrs[eid] != nullptr) {
+                        const uint8_t* cold_hp = lw.h_cold_host_ptrs[eid];
+                        if (!cold_hp && lw.is_nvme[eid]) cold_hp = get_nvme_cold_expert(l, eid);
+                        if (cold_hp != nullptr) {
                             int gi = exp_map[eid];
                             if (gi < 0) {
                                 gi = n_cg++;
                                 exp_map[eid] = gi;
                                 cgroups[gi].exp_id = eid;
-                                cgroups[gi].host_base = lw.h_cold_host_ptrs[eid];
+                                cgroups[gi].host_base = cold_hp;
                                 cgroups[gi].count = 0;
                             }
                             int c = cgroups[gi].count++;
@@ -2491,7 +2609,7 @@ struct Qwen4IQEngine {
             for (int e = 0; e < NUM_EXPERTS; ++e) {
                 uint32_t sc = h_exp_short[(size_t)l * NUM_EXPERTS + e] + h_exp_hist[(size_t)l * NUM_EXPERTS + e];
                 if (lw.in_vram[e]) vram_list.push_back({sc, e});
-                else if (sc >= 12) host_list.push_back({sc, e});
+                else if (!lw.is_nvme[e] && sc >= 12) host_list.push_back({sc, e});
             }
             if (vram_list.empty() || host_list.empty()) continue;
             std::sort(vram_list.begin(), vram_list.end());
@@ -2570,9 +2688,12 @@ struct Qwen4IQEngine {
                             if (lw.in_vram[e]) {
                                 gpu_only[e] = lw.h_ptrs[e];
                                 lw.h_cold_host_ptrs[e] = nullptr;
-                            } else {
+                            } else if (!lw.is_nvme[e]) {
                                 gpu_only[e] = nullptr;
                                 lw.h_cold_host_ptrs[e] = h_exp_uva + (size_t)(lw.h_ptrs[e] - d_exp_uva_dev);
+                            } else {
+                                gpu_only[e] = nullptr;
+                                lw.h_cold_host_ptrs[e] = nullptr;
                             }
                         }
                         for (const auto& sl : stage_cache_slots) {
@@ -2653,9 +2774,12 @@ struct Qwen4IQEngine {
                         if (lw.in_vram[e]) {
                             gpu_only[e] = lw.h_ptrs[e];
                             lw.h_cold_host_ptrs[e] = nullptr;
-                        } else {
+                        } else if (!lw.is_nvme[e]) {
                             gpu_only[e] = nullptr;
                             lw.h_cold_host_ptrs[e] = h_exp_uva + (size_t)(lw.h_ptrs[e] - d_exp_uva_dev);
+                        } else {
+                            gpu_only[e] = nullptr;
+                            lw.h_cold_host_ptrs[e] = nullptr;
                         }
                     }
                     CUDA_CHECK(cudaMemcpy(lw.d_exp_ptrs_gpu_only, gpu_only.data(), NUM_EXPERTS * sizeof(uint8_t*), cudaMemcpyHostToDevice));
