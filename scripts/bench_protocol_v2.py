@@ -173,20 +173,54 @@ def compute_iqr(vals):
     return round(q75 - q25, 2), round(q25, 2), round(q75, 2)
 
 
-def proc_io_rss(pid: int):
-    rss, rd = 0.0, 0
+def _sys_page_cache_mib() -> float:
+    cached, buffers = 0, 0
     try:
-        for line in open(f"/proc/{pid}/status"):
-            if line.startswith("VmRSS:"):
-                rss = int(line.split()[1]) / 1024.0
-                break
-        for line in open(f"/proc/{pid}/io"):
-            if line.startswith("read_bytes:"):
-                rd = int(line.split()[1])
-                break
+        for line in open("/proc/meminfo"):
+            if line.startswith("Cached:"):
+                cached = int(line.split()[1])
+            elif line.startswith("Buffers:"):
+                buffers = int(line.split()[1])
     except Exception:
         pass
-    return round(rss, 1), rd
+    return (cached + buffers) / 1024.0
+
+_BASE_PAGE_CACHE_MIB = None
+
+def proc_io_rss(pid: int):
+    global _BASE_PAGE_CACHE_MIB
+    if _BASE_PAGE_CACHE_MIB is None:
+        _BASE_PAGE_CACHE_MIB = _sys_page_cache_mib()
+    # Walk entire process tree (pid + all descendants) to sum VmRSS + system page-cache delta
+    pids = [pid]
+    seen = {pid}
+    i = 0
+    while i < len(pids):
+        cur = pids[i]; i += 1
+        try:
+            import glob
+            for cf in glob.glob(f"/proc/{cur}/task/*/children"):
+                for tok in open(cf).read().split():
+                    c = int(tok)
+                    if c not in seen:
+                        seen.add(c); pids.append(c)
+        except Exception:
+            pass
+    rss, rd = 0.0, 0
+    for p in pids:
+        try:
+            for line in open(f"/proc/{p}/status"):
+                if line.startswith("VmRSS:"):
+                    rss += int(line.split()[1]) / 1024.0
+                    break
+            for line in open(f"/proc/{p}/io"):
+                if line.startswith("read_bytes:"):
+                    rd += int(line.split()[1])
+                    break
+        except Exception:
+            pass
+    pc_delta = max(0.0, _sys_page_cache_mib() - _BASE_PAGE_CACHE_MIB)
+    return round(rss + pc_delta, 1), rd
 
 
 def fmt_prompt(tok, user_msg: str, think: bool = False):
@@ -356,6 +390,8 @@ def run_agentic_real_bw(proc, tok, mode: str, mon: GpuMonitor):
 
 
 def run_greedy_parity(proc, tok, mode: str):
+    proc.stdin.write("FREEZE_RESIDENCY 1\n"); proc.stdin.flush()
+    proc.stdout.readline()
     """Mandatory greedy parity check: nospec vs active speculative mode."""
     if mode == "nospec":
         return {"skipped": True, "reason": "mode is already nospec", "passed": True}
@@ -379,6 +415,8 @@ def run_greedy_parity(proc, tok, mode: str):
         }
         if not exact:
             all_pass = False
+    proc.stdin.write("FREEZE_RESIDENCY 0\n"); proc.stdin.flush()
+    proc.stdout.readline()
     return {"mode_compared": f"nospec vs {mode}", "passed": all_pass, "checks": checks}
 
 

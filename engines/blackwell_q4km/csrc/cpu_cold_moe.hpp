@@ -143,8 +143,11 @@ static inline void quantize_f32_512_to_q8(
             dst[j] = (int8_t)q;
             sumq += q;
         }
-        dst_d[b] = d;
-        dst_s[b] = (float)sumq * d;
+        // Match GPU block_q8_1 FP16 (half d, s) precision so CPU/GPU expert swaps preserve parity
+        float d16 = cpu_fp16_to_f32(_cvtss_sh(d, 0));
+        float s16 = cpu_fp16_to_f32(_cvtss_sh((float)sumq * d16, 0));
+        dst_d[b] = d16;
+        dst_s[b] = s16;
     }
 }
 

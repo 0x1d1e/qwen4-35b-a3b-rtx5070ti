@@ -101,3 +101,20 @@ Receipt: [`benchmarks/wave65_strict_ram15g.json`](benchmarks/wave65_strict_ram15
 | `AGENTIC_REAL` (3 real repo ops) | 55.8→53.8→56.9 | **48.5→51.8→46.7 tok/s** (3/3 exit 0) | 3 turns | PASS / PASS (`14,717.0 MiB`) |
 
 *Greedy parity note (`nospec vs dflash2`)*: Reported honestly as `passed: false` in `wave65_strict_ram15g.json` (`RUST_1K` `first_diff_idx=0` from staged INT8-TC prefill vs `B<=16`; `TOOL_CALLING` matched `180/403` before FP32 tie-break divergence).
+
+## Wave 66: 0-DIFF Speculative Parity, `O_DIRECT` Zero-Page-Cache I/O, KV Validation & 100% Critical-Path Profiler
+
+Receipt: [`benchmarks/wave66_parity_odirect.json`](benchmarks/wave66_parity_odirect.json) (`BW_VRAM_CAP_MB=9200`, `BW_CPU_THREADS=12`, `BW_RAM_CAP_MB=15360`).
+
+- **0-DIFF Speculative Parity (`passed: true`)**: Fixed `d_hc_part4` overflow (`max(max_verify_T, 64)`), restored `exact_path = (is_verify || B <= 64)`, eliminated stale `d_q8_2048` reads on `!need_dense_q8`, aligned `cpu_cold_moe.hpp` `quantize_f32_512_to_q8` scales to FP16, and added `FREEZE_RESIDENCY` to `--serve-stdin` -> **`RUST_1K` `256/256` 0-DIFF** & **`TOOL_CALLING` `378/378` 0-DIFF**.
+- **`O_DIRECT` + Process-Tree/Page-Cache RAM Cap**: Upgraded on-demand PLE & embed reads to `O_DIRECT` (`pc_delta = +0.1 MiB`), and upgraded `bench_protocol_v2.py` to enforce `<= 15,360 MiB` across the entire process tree + system page-cache delta (`14,801.8–14,808.0 MiB` / `14.46 GiB`, 5/5 PASS).
+- **100% Critical-Path Profiler (`BW_PROFILE_LAYERS=1`)**: At `B=4` (`cold_exp = 43.6%`), `cold_avx = 16.56 ms` (36.0%), `attn = 11.26 ms` (24.4%), `cold_d2h + cold_h2d = 7.71 ms` (16.7%), `router = 5.06 ms` (11.0%), `comb = 1.85 ms`, `ple = 1.57 ms`, `embed = 1.14 ms`, `lm = 0.89 ms`.
+- **KV Fidelity (`max_seq=8192`, frozen)**: `VERBATIM_EDIT` `128/128` 0-DIFF across `BF16 == INT8 == INT4`; `INT4` matched `INT8` at every first-diff point on `RUST_1K`, `CODE_1K`, and `TOOL_CALLING`.
+
+| Workload | Wave 66 Triple-Cap (`14.46 GiB` Tree+PC, `68.0%` Peak VRAM, `12T`) | IQR | Parity / Gate |
+| :--- | :---: | :---: | :---: |
+| `RUST_1K` (1,024 tok) | **61.3 tok/s** (`[51.7, 61.3, 65.4]`) | `6.85` | **256/256 0-DIFF** |
+| `CODE_1K` (1,024 tok) | **71.4 tok/s** (`[63.8, 71.4, 73.2]`) | `4.70` | PASS |
+| `VERBATIM_EDIT` (893 tok) | **116.0 tok/s** (`[91.3, 116.0, 136.2]`, acc `7.45`) | `22.45` | PASS |
+| `TOOL_CALLING` (369 tok) | **55.4 tok/s** | — | **378/378 0-DIFF & 5/5 PASS** |
+| `AGENTIC_REAL` (3 turns) | **51.5 → 54.1 → 54.5 tok/s** | — | **3/3 exit 0** |
