@@ -222,15 +222,21 @@ static inline void quantize_f32_512_to_q8(
         float amax = _mm_cvtss_f32(m4);
         float d = amax * (1.0f / 127.0f);
         float inv_d = (amax > 0.0f) ? (127.0f / amax) : 0.0f;
-        int sumq = 0;
-        int8_t* dst = dst_qs + b * 32;
-        for (int j = 0; j < 32; ++j) {
-            int q = (int)lrintf(src[j] * inv_d);
-            if (q > 127) q = 127;
-            else if (q < -127) q = -127;
-            dst[j] = (int8_t)q;
-            sumq += q;
-        }
+        const __m256 vinv = _mm256_set1_ps(inv_d);
+        const __m256i vmin = _mm256_set1_epi32(-127);
+        const __m256i vmaxi = _mm256_set1_epi32(127);
+        __m256i q0 = _mm256_min_epi32(vmaxi, _mm256_max_epi32(vmin, _mm256_cvtps_epi32(_mm256_mul_ps(_mm256_loadu_ps(src),      vinv))));
+        __m256i q1 = _mm256_min_epi32(vmaxi, _mm256_max_epi32(vmin, _mm256_cvtps_epi32(_mm256_mul_ps(_mm256_loadu_ps(src + 8),  vinv))));
+        __m256i q2 = _mm256_min_epi32(vmaxi, _mm256_max_epi32(vmin, _mm256_cvtps_epi32(_mm256_mul_ps(_mm256_loadu_ps(src + 16), vinv))));
+        __m256i q3 = _mm256_min_epi32(vmaxi, _mm256_max_epi32(vmin, _mm256_cvtps_epi32(_mm256_mul_ps(_mm256_loadu_ps(src + 24), vinv))));
+        int sumq = hsum_epi32_avx(_mm256_add_epi32(_mm256_add_epi32(q0, q1), _mm256_add_epi32(q2, q3)));
+        __m256i p01 = _mm256_packs_epi32(q0, q1);
+        __m256i p23 = _mm256_packs_epi32(q2, q3);
+        p01 = _mm256_permute4x64_epi64(p01, 0xD8);
+        p23 = _mm256_permute4x64_epi64(p23, 0xD8);
+        __m256i p8 = _mm256_packs_epi16(p01, p23);
+        p8 = _mm256_permute4x64_epi64(p8, 0xD8);
+        _mm256_storeu_si256((__m256i*)(dst_qs + b * 32), p8);
         // Match GPU block_q8_1 FP16 (half d, s) precision so CPU/GPU expert swaps preserve parity
         float d16 = cpu_fp16_to_f32(_cvtss_sh(d, 0));
         float s16 = cpu_fp16_to_f32(_cvtss_sh((float)sumq * d16, 0));
