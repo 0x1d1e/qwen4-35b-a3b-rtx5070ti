@@ -589,7 +589,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--backend", choices=["blackwell", "llama"], default="blackwell")
     ap.add_argument("--mode", default="dflash2")
-    ap.add_argument("--vram-cap-mb", type=int, default=9200, help="VRAM cap in MiB (default 9200 <= 70% global peak)")
+    ap.add_argument("--vram-cap-mb", type=int, default=9200, help="VRAM cap in MiB (default 9200 <= 70%% global peak)")
     ap.add_argument("--ram-cap-mb", type=int, default=15360, help="Hard host RAM cap in MiB (<= 15360 / 15 GiB)")
     ap.add_argument("--cpu-threads", type=int, default=12, help="Max CPU threads (strict cap <= 12)")
     ap.add_argument("--trials", type=int, default=3)

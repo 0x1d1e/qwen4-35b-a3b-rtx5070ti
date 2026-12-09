@@ -334,7 +334,7 @@ struct Qwen4IQEngine {
     uint64_t embed_file_off  = 0;
     size_t   embed_row_bytes = 0;
     uint32_t embed_gtype     = 0;
-    static constexpr size_t EMB_CACHE_BITS  = 12; // 4,096 slots * 4,104 B = 16.0 MiB
+    static constexpr size_t EMB_CACHE_BITS  = 14; // 4,096 slots * 4,104 B = 16.0 MiB
     static constexpr size_t EMB_CACHE_SLOTS = (1ULL << EMB_CACHE_BITS);
     struct EmbCacheEntry { int64_t tok; __nv_bfloat16 vals[HIDDEN_SIZE]; };
     std::vector<EmbCacheEntry> emb_cache;
@@ -390,7 +390,7 @@ struct Qwen4IQEngine {
     int64_t  h_ple_mult[3]  = {};
     int64_t  h_ple_offs[16] = {};
     int64_t  h_ple_vsz[16]  = {};
-    static constexpr size_t PLE_CACHE_BITS  = 18; // 262,144 slots * 80 B = 20.0 MiB
+    static constexpr size_t PLE_CACHE_BITS  = 21; // 2,097,152 slots * 80 B = 160.0 MiB (still <= 14.7 GiB total!)
     static constexpr size_t PLE_CACHE_SLOTS = (1ULL << PLE_CACHE_BITS);
     struct PleCacheEntry { int64_t row; block_iq4_nl blks[4]; };
     std::vector<PleCacheEntry> ple_cache;
@@ -767,9 +767,9 @@ struct Qwen4IQEngine {
         CUDA_CHECK(cudaHostAlloc(&h_cold_x_q8,     16 * 64 * sizeof(block_q8_1), cudaHostAllocDefault));
         CUDA_CHECK(cudaHostAlloc(&h_cold_part8,    16 * 8 * 2048 * sizeof(float), cudaHostAllocDefault));
         CUDA_CHECK(cudaHostAlloc(&h_cold_packed,   16 * 8 * 2048 * sizeof(float), cudaHostAllocDefault));
-        CUDA_CHECK(cudaHostAlloc(&h_cold_dst_idx,  16 * 8 * sizeof(int), cudaHostAllocDefault));
+        CUDA_CHECK(cudaHostAlloc(&h_cold_dst_idx,  NUM_LAYERS * 16 * 8 * sizeof(int), cudaHostAllocMapped));
+        CUDA_CHECK(cudaHostGetDevicePointer(&d_cold_dst_idx, h_cold_dst_idx, 0));
         CUDA_CHECK(cudaMalloc(&d_cold_packed,      16 * 8 * 2048 * sizeof(float)));
-        CUDA_CHECK(cudaMalloc(&d_cold_dst_idx,     16 * 8 * sizeof(int)));
         CUDA_CHECK(cudaMalloc(&d_batch_slots,      16 * sizeof(int)));
         CUDA_CHECK(cudaMalloc(&d_batch_pos,        16 * sizeof(int)));
         CUDA_CHECK(cudaMalloc(&d_batch_kv_base,    16 * sizeof(int)));
@@ -2152,6 +2152,13 @@ struct Qwen4IQEngine {
             run_hc_down_inj(lw.mhc_down_inj);
             matmul_iq(lw.mhc_up, d_hc_down, need_dense_q8 ? d_q8_256 : nullptr, d_hc_up, B, false, false, exact_path);
             k_hc_mix_finalize_q8<<<B, 256, 0, stream>>>(d_normed, d_hc_up, d_mixed, d_q8_2048);
+            bool do_cpu_cold = (use_cpu_cold_moe && !in_graph_capture && exact_path && B <= 16
+                                && vram_experts < total_experts && lw.gu_type == GGML_TYPE_Q4_K && lw.dn_type == GGML_TYPE_Q4_K);
+            if (do_cpu_cold) {
+                CUDA_CHECK(cudaEventRecord(ev_stage_done, stream));
+                CUDA_CHECK(cudaStreamWaitEvent(exp_copy_stream, ev_stage_done, 0));
+                CUDA_CHECK(cudaMemcpyAsync(h_cold_x_q8, d_q8_2048, (size_t)B * 64 * sizeof(block_q8_1), cudaMemcpyDeviceToHost, exp_copy_stream));
+            }
 
             if (do_prof) { CUDA_CHECK(cudaStreamSynchronize(stream)); double t = now_sec(); prof_attn_ms += (t - pt0) * 1e3; pt0 = t; }
             // Shared Expert (Q8_0) + Shared Gate (F32, 8-warp vectorized dot!)
@@ -2185,15 +2192,12 @@ struct Qwen4IQEngine {
 
             if (do_prof) { CUDA_CHECK(cudaStreamSynchronize(stream)); double t = now_sec(); prof_router_ms += (t - pt0) * 1e3; pt0 = t; }
             // MoE Routed Experts (Wave 59: Hybrid GPU-GDDR7 Hot + 16-Thread AVX2-DDR5 CPU Cold!)
-            bool do_cpu_cold = (use_cpu_cold_moe && !in_graph_capture && exact_path && B <= 16
-                                && vram_experts < total_experts && lw.gu_type == GGML_TYPE_Q4_K && lw.dn_type == GGML_TYPE_Q4_K);
             const uint8_t** dec_ptrs = do_cpu_cold ? lw.d_exp_ptrs_gpu_only : lw.d_exp_ptrs;
             if (do_cpu_cold) {
                 CUDA_CHECK(cudaEventRecord(ev_stage_done, stream));
                 CUDA_CHECK(cudaStreamWaitEvent(exp_copy_stream, ev_stage_done, 0));
                 CUDA_CHECK(cudaMemcpyAsync(h_cold_topk_ids, d_topk_ids, (size_t)B * 8 * sizeof(int), cudaMemcpyDeviceToHost, exp_copy_stream));
                 CUDA_CHECK(cudaMemcpyAsync(h_cold_topk_w,   d_topk_w,   (size_t)B * 8 * sizeof(float), cudaMemcpyDeviceToHost, exp_copy_stream));
-                CUDA_CHECK(cudaMemcpyAsync(h_cold_x_q8,     d_q8_2048,  (size_t)B * 64 * sizeof(block_q8_1), cudaMemcpyDeviceToHost, exp_copy_stream));
             }
             if (B == 1) {
                 #define CALL_MOE_GU_T1(GT) k_moe_gu_silu_q8_t1<GT><<<dim3(8, 16), 256, 0, stream>>>(dec_ptrs, d_topk_ids, d_q8_2048, d_moe_inter_q8, lw.gu_row_bytes, lw.up_off)
@@ -2268,10 +2272,11 @@ struct Qwen4IQEngine {
                 int exp_map[NUM_EXPERTS];
                 memset(exp_map, -1, sizeof(exp_map));
                 uint32_t* lhist = h_exp_hist.data() + (size_t)l * NUM_EXPERTS;
+                uint8_t step_seen[NUM_EXPERTS]{};
                 for (int t = 0; t < B; ++t) {
                     for (int sl = 0; sl < 8; ++sl) {
                         int eid = h_cold_topk_ids[t * 8 + sl];
-                        if ((unsigned)eid < (unsigned)NUM_EXPERTS) lhist[eid]++;
+                        if ((unsigned)eid < (unsigned)NUM_EXPERTS && !step_seen[eid]) { step_seen[eid] = 1; lhist[eid]++; }
                         if (lw.h_cold_host_ptrs[eid] != nullptr) {
                             int gi = exp_map[eid];
                             if (gi < 0) {
@@ -2283,7 +2288,7 @@ struct Qwen4IQEngine {
                             }
                             int c = cgroups[gi].count++;
                             int pi = n_cold++;
-                            h_cold_dst_idx[pi] = t * 8 + sl;
+                            h_cold_dst_idx[l * 128 + pi] = t * 8 + sl;
                             cgroups[gi].jobs[c] = {t, sl, pi, h_cold_topk_w[t * 8 + sl]};
                         }
                     }
@@ -2297,9 +2302,8 @@ struct Qwen4IQEngine {
                         h_cold_packed, cpu_cold_threads
                     );
                     if (do_prof) { double t = now_sec(); prof_cold_avx_ms += (t - pt0) * 1e3; pt0 = t; }
-                    CUDA_CHECK(cudaMemcpyAsync(d_cold_dst_idx, h_cold_dst_idx, (size_t)n_cold * sizeof(int), cudaMemcpyHostToDevice, stream));
                     CUDA_CHECK(cudaMemcpyAsync(d_cold_packed, h_cold_packed, (size_t)n_cold * 2048 * sizeof(float), cudaMemcpyHostToDevice, stream));
-                    k_scatter_cold_part8<<<n_cold, 256, 0, stream>>>(d_cold_packed, d_cold_dst_idx, d_moe_part8);
+                    k_scatter_cold_part8<<<n_cold, 256, 0, stream>>>(d_cold_packed, d_cold_dst_idx + l * 128, d_moe_part8);
                     if (do_prof) { CUDA_CHECK(cudaStreamSynchronize(stream)); double t = now_sec(); prof_cold_h2d_ms += (t - pt0) * 1e3; pt0 = t; }
                 } else if (do_prof) {
                     CUDA_CHECK(cudaStreamSynchronize(stream)); double t = now_sec(); prof_gpu_moe_ms += (t - pt0) * 1e3; pt0 = t;
@@ -2428,9 +2432,9 @@ struct Qwen4IQEngine {
                 }
             }
         }
-        // Decay histogram by 2x so residency stays responsive to workload phase shifts
-        for (auto& c : h_exp_hist) c >>= 1;
+        // Populate idle-slab decode cache BEFORE decaying histogram so top recent misses land in GDDR7!
         populate_stage_decode_cache();
+        for (auto& c : h_exp_hist) c >>= 1;
         return total_swaps;
     }
 

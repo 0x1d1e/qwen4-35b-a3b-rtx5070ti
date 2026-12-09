@@ -118,3 +118,22 @@ Receipt: [`benchmarks/wave66_parity_odirect.json`](benchmarks/wave66_parity_odir
 | `VERBATIM_EDIT` (893 tok) | **116.0 tok/s** (`[91.3, 116.0, 136.2]`, acc `7.45`) | `22.45` | PASS |
 | `TOOL_CALLING` (369 tok) | **55.4 tok/s** | — | **378/378 0-DIFF & 5/5 PASS** |
 | `AGENTIC_REAL` (3 turns) | **51.5 → 54.1 → 54.5 tok/s** | — | **3/3 exit 0** |
+
+### Wave 67C — Bottleneck Crushing (2-Row Zero-Spill AVX-VNNI + Early D2H + Per-Layer Mapped Scatter + Cost-Aware Residency + Expanded O_DIRECT Caches)
+
+- **Benchmark receipt**: [`benchmarks/wave67_bottlenecks_crushed.json`](benchmarks/wave67_bottlenecks_crushed.json) (`12T`, `BW_VRAM_CAP_MB=9200`, `BW_RAM_CAP_MB=15360`, `131,072` ctx, `INT4` KV).
+- **Optimizations**:
+  - `cpu_dot_q4k_2rows_fast` 2-row zero-spill FP32-FMA AVX-VNNI Q4_K microkernel unified across all worker modes (`mode 0/1/2` -> 100% bit-identical greedy parity).
+  - Early async `d_q8_2048` D2H overlapped behind shared-expert + router; per-layer `cudaHostAllocMapped` `h_cold_dst_idx[NUM_LAYERS][128]` eliminating 40 H2D `cudaMemcpyAsync` calls/step without cross-layer races.
+  - Cost-aware unique-expert miss accounting (`step_seen`) + `populate_stage_decode_cache()` before histogram decay.
+  - Expanded `O_DIRECT` hot caches (`160 MiB` PLE + `64 MiB` embed), cutting `embed + ple` latency from `5.76 ms` to `3.93–4.51 ms` while staying strictly `<= 14.56 GiB` total process-tree RAM (`<= 15.00 GiB` hard limit).
+- **Verified Results (10/10 Hard Caps PASS + 0-DIFF Parity PASS)**:
+  - **Greedy Parity (`nospec vs dflash2`)**: **PASS (0-DIFF)** — `RUST_1K` `256/256`, `TOOL_CALLING` `379/379` (`first_diff_idx: None`).
+  - **Caps**: Host RAM `14,904.3–14,910.9 MiB` (`14.56 GiB` <= `15 GiB`), 50 ms Peak VRAM `11,014–11,265 MiB` (`67.6–69.1%` <= `70%`), Mean GPU Util `29.7–40.5%` (<= `70%`), CPU `12T` (<= `12`).
+  - **`AGENTIC_REAL` (3 real repo ops, 3/3 exit 0)**: **`59.9 -> 61.6 -> 73.2 tok/s`** (**+13.9% to +34.3%** vs Wave 66 `51.5 -> 54.1 -> 54.5 tok/s`).
+  - **`VERBATIM_EDIT`**: **`121.1 tok/s`** median (`[100.3, 121.1, 139.6]`, `acc=7.39`, **+4.4%** vs Wave 66 `116.0 tok/s`).
+  - **`CODE_EDIT_1K`**: **`73.3 tok/s`** median (peak **`95.5 tok/s`**, `acc=4.07`).
+  - **`SUSTAINED_2K` (2,048 tok)**: **`71.0 tok/s`** (`acc=3.42`).
+  - **`REASONING_4K` (4,096 tok)**: **`66.3 tok/s`** (`acc=3.34`).
+  - **`SUSTAINED_16K` (8,082 tok)**: **`59.5 tok/s`** (`acc=2.98`, `14.56 GiB` RAM, `69.1%` peak VRAM).
+  - **`RUST_1K` / `CODE_1K` / `CYBER_AUDIT_1K`**: **`61.0`** (`[53.8, 65.6, 61.0]`) / **`65.9`** (`[63.6, 65.9, 71.1]`) / **`55.9 tok/s`**; **`TOOL_CALLING`**: **`46.7 tok/s`** (**5/5 fidelity gate PASS**).

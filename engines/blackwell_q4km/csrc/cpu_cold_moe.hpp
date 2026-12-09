@@ -44,6 +44,13 @@ static inline int hsum_epi32_avx(__m256i v) {
     return _mm_cvtsi128_si32(lo);
 }
 
+static inline float hsum_ps_avx(__m256 v) {
+    __m128 lo = _mm_add_ps(_mm256_castps256_ps128(v), _mm256_extractf128_ps(v, 1));
+    lo = _mm_add_ps(lo, _mm_movehl_ps(lo, lo));
+    lo = _mm_add_ss(lo, _mm_shuffle_ps(lo, lo, 1));
+    return _mm_cvtss_f32(lo);
+}
+
 // Fast Q4_K dot product using Intel i7-14700F AVX-VNNI (vpdpbusd) with pre-unpacked float x_d/x_s
 static inline void cpu_dot_q4k_row_multi_fast(
     const CpuBlockQ4K* __restrict__ w,
@@ -96,6 +103,87 @@ static inline void cpu_dot_q4k_row_multi_fast(
                         + (d_sc1 * xds[t][b1] * (float)sumi1 - d_m1 * xss[t][b1]);
             }
         }
+    }
+}
+
+
+// Wave 67C: 2-Row Zero-Spill FP32-FMA AVX-VNNI Q4_K Microkernel (1 hsum_ps/row instead of 64 hsum_epi32!)
+static inline void cpu_dot_q4k_2rows_fast(
+    const CpuBlockQ4K* __restrict__ w0,
+    const CpuBlockQ4K* __restrict__ w1,
+    const int8_t* const* __restrict__ xqs,
+    const float* const* __restrict__ xds,
+    const float* const* __restrict__ xss,
+    int M,
+    int nb,
+    float* __restrict__ out0,
+    float* __restrict__ out1
+) {
+    const __m256i lowMask = _mm256_set1_epi8(0x0F);
+    const __m256i zero    = _mm256_setzero_si256();
+#if !defined(__AVXVNNI__)
+    const __m256i ones16  = _mm256_set1_epi16(1);
+#endif
+    __m256 acc0[16], acc1[16];
+    float  sub0[16], sub1[16];
+    for (int t = 0; t < M; ++t) {
+        acc0[t] = _mm256_setzero_ps();
+        acc1[t] = _mm256_setzero_ps();
+        sub0[t] = 0.0f;
+        sub1[t] = 0.0f;
+    }
+
+    for (int i = 0; i < nb; ++i) {
+        const float d0 = cpu_fp16_to_f32(w0[i].d), dm0 = cpu_fp16_to_f32(w0[i].dmin);
+        const float d1 = cpu_fp16_to_f32(w1[i].d), dm1 = cpu_fp16_to_f32(w1[i].dmin);
+
+        for (int chunk = 0; chunk < 4; ++chunk) {
+            uint8_t s00, m00, s01, m01, s10, m10, s11, m11;
+            cpu_get_scale_min_k4(chunk * 2,     w0[i].scales, s00, m00);
+            cpu_get_scale_min_k4(chunk * 2 + 1, w0[i].scales, s01, m01);
+            cpu_get_scale_min_k4(chunk * 2,     w1[i].scales, s10, m10);
+            cpu_get_scale_min_k4(chunk * 2 + 1, w1[i].scales, s11, m11);
+
+            const float ds00 = d0 * s00, mm00 = dm0 * m00, ds01 = d0 * s01, mm01 = dm0 * m01;
+            const float ds10 = d1 * s10, mm10 = dm1 * m10, ds11 = d1 * s11, mm11 = dm1 * m11;
+
+            const __m256i qw0 = _mm256_loadu_si256((const __m256i*)(w0[i].qs + chunk * 32));
+            const __m256i qw1 = _mm256_loadu_si256((const __m256i*)(w1[i].qs + chunk * 32));
+            const __m256i ql0 = _mm256_and_si256(qw0, lowMask);
+            const __m256i qh0 = _mm256_and_si256(_mm256_srli_epi16(qw0, 4), lowMask);
+            const __m256i ql1 = _mm256_and_si256(qw1, lowMask);
+            const __m256i qh1 = _mm256_and_si256(_mm256_srli_epi16(qw1, 4), lowMask);
+
+            const int b0 = i * 8 + chunk * 2;
+            const int b1 = b0 + 1;
+            for (int t = 0; t < M; ++t) {
+                const __m256i xl = _mm256_loadu_si256((const __m256i*)(xqs[t] + b0 * 32));
+                const __m256i xh = _mm256_loadu_si256((const __m256i*)(xqs[t] + b1 * 32));
+                const float xd0 = xds[t][b0], xs0 = xss[t][b0];
+                const float xd1 = xds[t][b1], xs1 = xss[t][b1];
+#if defined(__AVXVNNI__)
+                __m256i p0l = _mm256_dpbusd_avx_epi32(zero, ql0, xl);
+                __m256i p0h = _mm256_dpbusd_avx_epi32(zero, qh0, xh);
+                __m256i p1l = _mm256_dpbusd_avx_epi32(zero, ql1, xl);
+                __m256i p1h = _mm256_dpbusd_avx_epi32(zero, qh1, xh);
+#else
+                __m256i p0l = _mm256_madd_epi16(_mm256_maddubs_epi16(ql0, xl), ones16);
+                __m256i p0h = _mm256_madd_epi16(_mm256_maddubs_epi16(qh0, xh), ones16);
+                __m256i p1l = _mm256_madd_epi16(_mm256_maddubs_epi16(ql1, xl), ones16);
+                __m256i p1h = _mm256_madd_epi16(_mm256_maddubs_epi16(qh1, xh), ones16);
+#endif
+                acc0[t] = _mm256_fmadd_ps(_mm256_cvtepi32_ps(p0l), _mm256_set1_ps(ds00 * xd0), acc0[t]);
+                acc0[t] = _mm256_fmadd_ps(_mm256_cvtepi32_ps(p0h), _mm256_set1_ps(ds01 * xd1), acc0[t]);
+                acc1[t] = _mm256_fmadd_ps(_mm256_cvtepi32_ps(p1l), _mm256_set1_ps(ds10 * xd0), acc1[t]);
+                acc1[t] = _mm256_fmadd_ps(_mm256_cvtepi32_ps(p1h), _mm256_set1_ps(ds11 * xd1), acc1[t]);
+                sub0[t] += mm00 * xs0 + mm01 * xs1;
+                sub1[t] += mm10 * xs0 + mm11 * xs1;
+            }
+        }
+    }
+    for (int t = 0; t < M; ++t) {
+        out0[t] = hsum_ps_avx(acc0[t]) - sub0[t];
+        out1[t] = hsum_ps_avx(acc1[t]) - sub1[t];
     }
 }
 
@@ -261,18 +349,19 @@ public:
                     int tk = grp.jobs[t].tok;
                     xqs[t] = x_qs[tk]; xds[t] = x_d[tk]; xss[t] = x_s[tk];
                 }
-                // 1. Gate + Up + SiLU
+                // 1. Gate + Up + SiLU (Wave 67B: 2-row zero-spill fused Gate+Up per xqs load!)
                 for (int r = 0; r < 512; ++r) {
                     if (r + 1 < 512) {
                         _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + (size_t)(r + 1) * gu_row_bytes), _MM_HINT_T0);
                         _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + up_off + (size_t)(r + 1) * gu_row_bytes), _MM_HINT_T0);
                     }
                     float gv[16], uv[16];
-                    cpu_dot_q4k_row_multi_fast(reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + (size_t)r * gu_row_bytes), xqs, xds, xss, M, 8, gv);
-                    cpu_dot_q4k_row_multi_fast(reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + up_off + (size_t)r * gu_row_bytes), xqs, xds, xss, M, 8, uv);
+                    cpu_dot_q4k_2rows_fast(
+                        reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + (size_t)r * gu_row_bytes),
+                        reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + up_off + (size_t)r * gu_row_bytes),
+                        xqs, xds, xss, M, 8, gv, uv);
                     for (int t = 0; t < M; ++t) {
-                        float s = gv[t] / (1.0f + expf(-gv[t]));
-                        local_gu[t][r] = s * uv[t];
+                        local_gu[t][r] = (gv[t] / (1.0f + expf(-gv[t]))) * uv[t];
                     }
                 }
                 // 2. Quantize in L1 cache
@@ -283,16 +372,22 @@ public:
                     quantize_f32_512_to_q8(local_gu[t], local_iqs[t], local_id[t], local_is[t]);
                     iqs[t] = local_iqs[t]; ids[t] = local_id[t]; iss[t] = local_is[t];
                 }
-                // 3. Down projection directly into h_cold_packed
-                for (int r = 0; r < 2048; ++r) {
+                // 3. Down projection directly into h_cold_packed (Wave 67B: 2-row zero-spill!)
+                for (int r = 0; r < 2048; r += 2) {
                     if (r + 2 < 2048) {
                         _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + dn_off + (size_t)(r + 2) * dn_row_bytes), _MM_HINT_T0);
+                        _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + dn_off + (size_t)(r + 3) * dn_row_bytes), _MM_HINT_T0);
                     }
-                    float dv[16];
-                    cpu_dot_q4k_row_multi_fast(reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + dn_off + (size_t)r * dn_row_bytes), iqs, ids, iss, M, 2, dv);
+                    float d0[16], d1[16];
+                    cpu_dot_q4k_2rows_fast(
+                        reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + dn_off + (size_t)(r + 0) * dn_row_bytes),
+                        reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + dn_off + (size_t)(r + 1) * dn_row_bytes),
+                        iqs, ids, iss, M, 2, d0, d1);
                     for (int t = 0; t < M; ++t) {
                         int pi = grp.jobs[t].packed_idx;
-                        h_cold_packed[(size_t)pi * 2048 + r] = dv[t] * grp.jobs[t].weight;
+                        float w = grp.jobs[t].weight;
+                        float* dst = h_cold_packed + (size_t)pi * 2048 + r;
+                        dst[0] = d0[t] * w; dst[1] = d1[t] * w;
                     }
                 }
             }
@@ -325,22 +420,23 @@ public:
                     _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + up_off + (size_t)(r + 1) * gu_row_bytes), _MM_HINT_T0);
                 }
                 float gv[16], uv[16];
-                cpu_dot_q4k_row_multi_fast(reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + (size_t)r * gu_row_bytes), xqs, xds, xss, M, 8, gv);
-                cpu_dot_q4k_row_multi_fast(reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + up_off + (size_t)r * gu_row_bytes), xqs, xds, xss, M, 8, uv);
+                cpu_dot_q4k_2rows_fast(
+                    reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + (size_t)r * gu_row_bytes),
+                    reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + up_off + (size_t)r * gu_row_bytes),
+                    xqs, xds, xss, M, 8, gv, uv);
                 for (int t = 0; t < M; ++t) {
-                    float s = gv[t] / (1.0f + expf(-gv[t]));
-                    gu_act[g][t][r] = s * uv[t];
+                    gu_act[g][t][r] = (gv[t] / (1.0f + expf(-gv[t]))) * uv[t];
                 }
             }
         } else {
-            // Row-parallel Down projection
-            const int total_dn = n_groups * 2048;
-            const int chunk = (total_dn + n_threads - 1) / n_threads;
+            // Row-parallel Down projection (2-row zero-spill, bit-identical to mode 0!)
+            const int total_dn_pairs = n_groups * 1024;
+            const int chunk = (total_dn_pairs + n_threads - 1) / n_threads;
             const int beg = tid * chunk;
-            const int end = std::min(total_dn, beg + chunk);
+            const int end = std::min(total_dn_pairs, beg + chunk);
             for (int idx = beg; idx < end; ++idx) {
-                int g = idx >> 11;
-                int r = idx & 2047;
+                int g = idx >> 10;
+                int r = (idx & 1023) << 1;
                 const auto& grp = groups[g];
                 const int M = grp.count;
                 const int8_t* iqs[16];
@@ -351,12 +447,18 @@ public:
                 }
                 if (r + 2 < 2048) {
                     _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + dn_off + (size_t)(r + 2) * dn_row_bytes), _MM_HINT_T0);
+                    _mm_prefetch(reinterpret_cast<const char*>(grp.host_base + dn_off + (size_t)(r + 3) * dn_row_bytes), _MM_HINT_T0);
                 }
-                float dv[16];
-                cpu_dot_q4k_row_multi_fast(reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + dn_off + (size_t)r * dn_row_bytes), iqs, ids, iss, M, 2, dv);
+                float d0[16], d1[16];
+                cpu_dot_q4k_2rows_fast(
+                    reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + dn_off + (size_t)(r + 0) * dn_row_bytes),
+                    reinterpret_cast<const CpuBlockQ4K*>(grp.host_base + dn_off + (size_t)(r + 1) * dn_row_bytes),
+                    iqs, ids, iss, M, 2, d0, d1);
                 for (int t = 0; t < M; ++t) {
                     int pi = grp.jobs[t].packed_idx;
-                    h_cold_packed[(size_t)pi * 2048 + r] = dv[t] * grp.jobs[t].weight;
+                    float w = grp.jobs[t].weight;
+                    float* dst = h_cold_packed + (size_t)pi * 2048 + r;
+                    dst[0] = d0[t] * w; dst[1] = d1[t] * w;
                 }
             }
         }
