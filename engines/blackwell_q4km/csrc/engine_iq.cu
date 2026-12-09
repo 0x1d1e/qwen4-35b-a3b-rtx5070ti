@@ -2618,8 +2618,8 @@ struct Qwen4IQEngine {
                         if ((unsigned)eid < (unsigned)NUM_EXPERTS && !step_seen[eid]) {
                             step_seen[eid] = 1; lhist[eid]++; lshort[eid] += 4;
                             if (use_dynamic_residency && stage_cache_active && !lw.in_vram[eid] && !lw.is_nvme[eid] &&
-                                lw.h_cold_host_ptrs[eid] != nullptr && lshort[eid] >= 8 &&
-                                stage_slot_of[l * NUM_EXPERTS + eid] < 0 && stage_promo_q.size() < 24) {
+                                lw.h_cold_host_ptrs[eid] != nullptr && lshort[eid] >= 4 &&
+                                stage_slot_of[l * NUM_EXPERTS + eid] < 0 && stage_promo_q.size() < 64) {
                                 stage_promo_q.push_back({l, eid});
                             }
                         }
@@ -3502,7 +3502,7 @@ struct Qwen4IQEngine {
             if ((steps == 4 || steps == 12 || (steps & 15) == 0) && use_dynamic_residency && use_cpu_cold_moe && vram_experts < total_experts) {
                 rebalance_experts_online(4);
             } else if (use_dynamic_residency && use_cpu_cold_moe && vram_experts < total_experts && !stage_promo_q.empty()) {
-                promote_hot_cold_to_stage_async(16);
+                promote_hot_cold_to_stage_async(24);
             }
             if (cold_adaptive && !got_lookup && used_vt > 0) {
                 float step_ms = (float)((now_sec() - step_t0) * 1e3);
