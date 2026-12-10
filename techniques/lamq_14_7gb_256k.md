@@ -77,3 +77,11 @@
 - Wired `--prefill-chunk 1024`, `--pace-ms 2.2` (strict `<=70%` GPU cap default; `0` for uncapped), and `/health` telemetry (`prefill_async_dma: "ping_pong_L+1"`, `hot_knapsack_minmax`) into `serve_lamq.py` and verified live HTTP + prefix cache hit.
 - **Uncapped peak (`--pace-ms 0`)**: **`56.60 tok/s` pure decode** (**`52.57 tok/s` e2e** @ 256 tok, `+76.4%` vs Wave 0), `10,889.1 MiB` VRAM (`66.8%`), `13,339.5 MiB` RSS (`13.03 GiB`), `77.41%` GPU.
 - **Strict-cap verified (`--pace-ms 2.2`, `ALL_PASS=True`)**: **`49.62 tok/s` pure decode** (**`46.58 tok/s` e2e** @ 256 tok), **`69.48%` GPU** (`<= 70%`), **`10,889.1 MiB` VRAM** (`66.8%` <= 70%), **`13,339.0 MiB` RSS** (`13.03 GiB` <= 15 GiB), `0-DIFF=True`, **`ALL_PASS=True`**.
+
+### Wave 13 — Grouped Tensor-Core `packed_matmul` (`BLOCK_T=32`) Prefill Squeeze (`benchmarks/wave13_prefill_squeeze.json`)
+- Component profiling on `chunk=1024` revealed `MoE(40L)` was `76.8%` (`2,514 ms`) of total prefill time because `PackedQwen4MoE.__call__` ran `M=1` `MoESideGEMV` in 64-token slices (`8,192` separate weight loads/layer).
+- Replaced `N >= 128` prefill MoE execution inside `hybrid_residency.py` with fused Triton Tensor-Core `group_by_expert` + `packed_matmul` (`BLOCK_T=32`, `precise=True`, **`5.34x`** faster on Layer 0: `72.41 -> 13.57 ms`) layered on top of Wave 11's `L+1` ping-pong `copy_stream`. Decode (`N < 64`) remains 100% untouched CUDA-Graph `MoESideGEMV`.
+- **Results (`vram_target=9600`, `chunk=1024`, `ALL_PASS=True`)**:
+  - `2,048`-tok prefill: **`738.3 tok/s`** (`2.774s`, **`2.15x`** vs Wave 11 `343.0`, **`2.91x`** vs Wave 7 `253.9`, **`7.88x`** vs Wave 6 `93.7`), peak VRAM **`11,289.1 MiB`** (`69.2%`), **`0-DIFF=True`**.
+  - `8,192`-tok prefill: **`339.3 tok/s`** (`24.145s`, **`1.56x`** vs Wave 11 `216.9`), peak VRAM **`11,333.1 MiB`** (`69.5%`).
+  - `16,384`-tok prefill: **`215.8 tok/s`** (`75.939s`), peak VRAM **`11,369.1 MiB`** (`69.7%` <= 70%), RSS **`11,049.9 MiB`** (`10.79 GiB` <= 15 GiB).

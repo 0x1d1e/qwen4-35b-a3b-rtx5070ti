@@ -191,6 +191,8 @@ def build_hybrid_side_slabs(
         m_dim, n_dim,
         nvfp4=nv_tup,
     )
+    side._slab_fmts = [s[0] for s in slabs_list]
+    side._slab_luts = [s[3] for s in slabs_list]
     stats = {"vram_bytes": vram_bytes, "uva_bytes": uva_bytes, "n_slabs": len(slabs_list)}
     return side, s_out_all, s_in_all, s_blk_all, out_mask, has_nv, stats
 
@@ -426,6 +428,73 @@ def _install_bulk_dma_prefill() -> None:
                     st["done_ev"] = [None, None]
         return orig_layer_fwd(self, hidden_states, *args, **kwargs)
 
+    from runtime_cuda.inkling.triton_kernels import group_by_expert, packed_matmul
+    import torch.nn.functional as F
+
+    def _grouped_side_mm(side, x_in: torch.Tensor, eids: torch.Tensor, eids_l: torch.Tensor, x_div: int, block_t: int = 32) -> torch.Tensor:
+        S = eids.numel()
+        y = torch.empty(S, side.m, dtype=torch.float32, device=x_in.device)
+        slab_of_e = side.slab_of.index_select(0, eids_l)
+        loc_of_e = side.loc_of.index_select(0, eids_l)
+        for si in range(side.nslab):
+            pair_idx = torch.nonzero(slab_of_e == si, as_tuple=False).squeeze(-1)
+            if pair_idx.numel() == 0:
+                continue
+            loc_sub = loc_of_e.index_select(0, pair_idx)
+            codes_si = side.ptrs[3 * si]
+            scales_si = side.ptrs[3 * si + 1]
+            fmt_si = side._slab_fmts[si]
+            lut_si = side._slab_luts[si]
+            be, bp_local = group_by_expert(loc_sub, codes_si.shape[0], block_t)
+            bp_global = torch.where(bp_local >= 0, pair_idx.index_select(0, bp_local.clamp_min(0)).to(torch.int32), bp_local)
+            packed_matmul(
+                x_in, codes_si, scales_si, fmt_si, side.m, side.n, lut=lut_si,
+                block_expert=be, block_pairs=bp_global, n_pairs=S, x_div=x_div,
+                BLOCK_T=block_t, out=y, precise=True,
+            )
+        return y
+
+    def _run_grouped_prefill_moe(self, hidden_states: torch.Tensor) -> torch.Tensor:
+        B, T, H = hidden_states.shape
+        x = hidden_states.reshape(-1, H)
+        N = int(x.shape[0])
+
+        # Shared expert
+        sh_g, sh_u = self.shared_gu_fused(x)
+        sh = self.shared_down(F.silu(sh_g) * sh_u)
+        sh = torch.sigmoid(F.linear(x.float(), self.shared_gate_w)).to(x.dtype) * sh
+
+        # Top-K router (FP32 exact match with PackedQwen4MoE)
+        logits = F.linear(x.float(), self.router_w)
+        probs = F.softmax(logits, dim=-1)
+        K = self.cfg.num_experts_per_tok
+        topk_w, topk_idx = torch.topk(probs, K, dim=-1)
+        if self.cfg.norm_topk_prob:
+            topk_w = topk_w / topk_w.sum(dim=-1, keepdim=True)
+        topk_w = topk_w.to(x.dtype)
+
+        xr_all = q4m._fast_rht_in(x, self.gu_s_in)
+        eids = topk_idx.reshape(-1).to(torch.int32)
+        eids_l = eids.long()
+
+        # Grouped Tensor-Core packed_matmul (BLOCK_T=32): 5.34x faster than M=1 MoESideGEMV!
+        gu_y = _grouped_side_mm(self._gu_side, xr_all, eids, eids_l, x_div=K, block_t=32)
+        gu_out = self._rotate_expert_output(gu_y, eids_l, self._gu_s_out_all, self._gu_out_mask).to(x.dtype)
+        del gu_y
+
+        mid = q4m.fused_swiglu_split(gu_out)
+        del gu_out
+        xr_dn = q4m._fast_rht_in(mid.unsqueeze(1), self._dn_s_in_all.index_select(0, eids_l)).squeeze(1)
+        del mid
+
+        dn_y = _grouped_side_mm(self._dn_side, xr_dn, eids, eids_l, x_div=1, block_t=32)
+        del xr_dn
+        dn_out = self._rotate_expert_output(dn_y, eids_l, self._dn_s_out_all, self._dn_out_mask).to(x.dtype)
+        del dn_y
+
+        out = (dn_out.view(N, K, H).float() * topk_w.float().unsqueeze(-1)).sum(dim=1).to(x.dtype)
+        return (out + sh).reshape(B, T, H)
+
     def hybrid_moe_call(self, hidden_states: torch.Tensor) -> torch.Tensor:
         pf = getattr(self, "_prefetched_stage", None)
         if pf is not None:
@@ -446,6 +515,16 @@ def _install_bulk_dma_prefill() -> None:
             if dn_staged is not None:
                 self._dn_side.ptrs = dn_staged
             try:
+                use_grouped = (
+                    hidden_states.is_cuda
+                    and hidden_states.shape[0] * hidden_states.shape[1] >= 128
+                    and not self._gu_has_nv
+                    and not self._dn_has_nv
+                    and hasattr(self._gu_side, "_slab_fmts")
+                    and hasattr(self._dn_side, "_slab_fmts")
+                )
+                if use_grouped:
+                    return _run_grouped_prefill_moe(self, hidden_states)
                 return orig_moe_call(self, hidden_states)
             finally:
                 st["done_ev"][slot] = cur_stream.record_event()
@@ -454,7 +533,6 @@ def _install_bulk_dma_prefill() -> None:
                 if dn_orig is not None:
                     self._dn_side.ptrs = dn_orig
         return orig_moe_call(self, hidden_states)
-
     q4m.Qwen4DecoderLayer.forward_pass1 = hybrid_layer_fwd
     q4m.PackedQwen4MoE.__call__ = hybrid_moe_call
     _BULK_DMA_INSTALLED = True
