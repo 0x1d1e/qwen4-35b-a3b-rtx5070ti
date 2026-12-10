@@ -6,21 +6,30 @@
 | :--- | :--- | :---: | :--- |
 | Dense Attn / GDN / Shared Experts / `lm_head` | `Q8_0`, `BF16`, `F32`, `Q4_K` | 2.50 GiB | 100% GDDR7 (`s8tc_packed` INT8-TC) |
 | INT4 KV Cache (`131,072` ctx, 10 QSA layers) | `INT4` | 0.68 GiB | 100% GDDR7 |
-| DFlash2 Speculative Drafter | `Q4_0` | 0.40 GiB | 100% GDDR7 (`graph_df_draft`, `T ∈ {4, 6, 8}`, 0-DIFF) |
-| Routed MoE Experts (40L × 256E) | `Q4_K` | 16.88 GiB | Hot (~41% + idle prefill slab) in GDDR7; cold in DDR5 via 12T `8P+4E` AVX-VNNI |
-| PLE N-gram Table (`per_layer_token_embd`) | `IQ4_NL` | 10.73 GiB | NVMe `O_DIRECT` + 20 MiB lock-free RAM cache |
+| DFlash2 Speculative Drafter | `Q4_0` | 0.40 GiB | 100% GDDR7 (`graph_df_draft`, per-step confidence `vt ∈ {4, 6, 8}`, 0-DIFF) |
+| Routed MoE Experts (40L × 256E) | `Q4_K` | 16.88 GiB | Hot (~41% + idle prefill slab) in GDDR7; cold in DDR5 via 12T sysfs-pinned AVX-VNNI |
+| PLE N-gram Table (`per_layer_token_embd`) | `IQ4_NL` | 10.73 GiB | NVMe `O_DIRECT` + 20 MiB lock-free RAM cache + async Layer-0 prefetch |
 | Token Embeddings (`token_embd`) | `BF16` | 0.95 GiB | NVMe `O_DIRECT` + 16 MiB lock-free RAM cache |
 
 ## Completed Milestones
 
-- **Waves 55–60**: Stripped single-model `sm_120a` engine (651 → 292 kernels), INT8-TC `Q4_K` prefill, async H2D prefill staging, hybrid GDDR7 + AVX-VNNI cold MoE.
-- **Waves 61–66**: Triple-cap enforcement (`<=70%` VRAM, `<=15 GiB` RAM, `<=12` cores), `O_DIRECT` PLE/embed streaming, idle-slab decode cache, 0-DIFF speculative parity.
-- **Waves 87–92**: `BW_VRAM_CAP_MB=10850` promotion + verified 131K occupied sweep (`6/6` needle PASS, `887.8` pf / `60.3` dec at `112K→16K`).
-- **Waves 94–98**: Hot P-core spin pool, AVX2 Q8 activation quantization, zero-copy `cudaHostAllocMapped` D2H/H2D, AVX2 per-token deterministic cold reduction fused into combine (`4.4×` less PCIe).
-- **Waves 99–101 (`89dfd99`)**: 100% per-layer CUDA Graph coverage for all `B ∈ {1, 4, 6, 8}` (`T_GRID = {4, 6, 8}`), `8P+4E` physical core pinning (`69.0 GB/s`), single-dispatch dynamic tile work-stealing, and 4-row zero-spill AVX-VNNI `M==1` Down microkernel (**215.3 tok/s peak**, **102.7** tool calling, **38.4 step/s**).
+- **Waves 55–66**: Stripped single-model `sm_120a` engine, INT8-TC `Q4_K` prefill, triple-cap enforcement (`<=70%` VRAM, `<=15 GiB` RAM, `<=12` cores), `O_DIRECT` PLE/embed streaming, 0-DIFF speculative parity.
+- **Waves 87–98**: `BW_VRAM_CAP_MB=10850` promotion, hot P-core spin pool, AVX2 Q8 activation quantization, zero-copy `cudaHostAllocMapped` D2H/H2D, fused deterministic cold reduction.
+- **Waves 99–101 (`89dfd99`)**: 100% per-layer CUDA graphs for `B ∈ {1, 4, 6, 8}`, `8P+4E` physical core pinning, single-dispatch dynamic tile work-stealing, 4-row zero-spill AVX-VNNI `M==1` Down microkernel.
+- **Wave 102 (`d05c466`)**: DDD + Pragmatic Refactor — fail-closed `RELEASE_GATE`, canonical eager/graph layer helpers (`run_layer_pre_canonical` / `run_layer_moe_canonical`), `engine_contracts.hpp` (`MemoryBudgetContract`, `SpeculativeStateGuard`), sysfs topology discovery with affinity verification, bounded serving worker lifecycle with request deadlines.
+- **Waves 103–105 (`7d2bac5`–`3a8e29a`)**: Persistent grow-only `ColdMoeWorkerPool`, canonical 4-row `MT ∈ {1,2}` AVX-VNNI microkernel, lock-free zero-barrier Phase 1→2 work-stealing, async Layer-0 PLE prefetch, and certified 131K occupied sweep (`6/6` needle, `102.9 tok/s`).
+- **Waves 106–107 (`f68e1de`–`a9a4e80`)**: Canonical `compute_output_hc_hidden()` + `TRC2` teacher-state dumper (`94.97%` argmax match), 110K-token coding trace collector, `Q4IQCodec` + bit-exact GPU `q4_0_ste` + `topk_soft_kl_loss` distillation trainer. Stock `dflash2_q4.q4iq` empirically retained (`4.635` vs `4.612 E[acc]` on held-out coding traces).
+- **Wave 108 (`b296539` / `8417300`)**: Canonical `ConfidenceVerifyPolicy` (`engine_contracts.hpp`) reading exact post-selector top-16 softmax probabilities from `k_df_selector_greedy_iq` via zero-copy `PinnedStepIO::df_probs[8]`. Paired coding gains **`+3.9%` to `+14.3%`** (`RUST_1K 130.1`, `CODE_1K 142.7`, `CODE_EDIT_1K 168.3`, `VERBATIM_EDIT 205.0 / 236.5 pk`, `SUSTAINED_16K 125.4`), and certified 131K occupied sweep (**`6/6` needle PASS**, **`116.7 tok/s`** sustained over `16,368` tok at `112K→131K`).
 
-## Active Refactoring & Open Hypotheses (Wave 102+)
+## Empirically Rejected Hypotheses (Fail-Closed Under DoD)
 
-1. **DDD & Contract Hardening (Wave 102)**: Fail-closed benchmark release gates, unified canonical eager/graph layer execution, discovered & verified CPU topology affinity, explicit serving worker deadlines/cancellation, and explicit state/memory ownership.
-2. **4-row AVX-VNNI Gate/Up `M==1` microkernel**: Mirror Wave 101's 4-row Down microkernel in Phase 1 Gate/Up to cut L1 activation reloads on single-token cold experts (`0 MiB` VRAM).
-3. **Asymmetric P/E tile sizing**: Give P-cores larger tiles and E-cores smaller tiles in the dynamic work-stealer to reduce atomic contention and end-of-layer tail skew (`0 MiB` VRAM).
+- **`BW_GPU_COLD_PCT=20`**: Broke 0-DIFF greedy parity (`RUST_1K` idx 7, `TOOL_CALLING` idx 25) and regressed `RUST_1K` (`96.9` vs `100.6` TPS).
+- **110K-token Soft-KL DFlash2 distillation**: Lowered calibration loss (`2.521 → 2.114` nats) but did not beat stock `dflash2_q4.q4iq` on held-out greedy `E[acc]` (`4.612` vs `4.635`).
+- **4-width verify grid `{2, 4, 6, 8}` (`B=2` CUDA graph)**: 0-DIFF PASS, but fixed per-step GPU/attention/PLE latency made `B=2` sub-optimal (`RUST_1K 130.1 → 115.1`, `CODE_1K 142.7 → 134.3`).
+- **Cross-request persistent `ConfidenceVerifyPolicy`**: 0-DIFF PASS, but carrying `gamma` and `lat_ms` across unrelated prompts poisoned subsequent prompts (`RUST_1K 130.1 → 120.2`, `CODE_1K 142.7 → 124.5`).
+- **`_MM_HINT_NTA` + inner-loop block-ahead prefetch in `cpu_cold_moe.hpp`**: Regressed `RUST_1K` (`130.1 → 127.7`) and broke 0-DIFF parity (`idx 137 / 184`).
+
+## Open Directions
+
+1. **Multi-Million-Token On-Policy DFlash2 Distillation**: Scaling `TRC2` collection + Soft-KL training from `110K` tokens to `>= 2M` diverse coding/tool/edit tokens to push `E[acc]` past stock `4.635`.
+2. **Continuous Batching Throughput (`--serve-batch`)**: Multi-request concurrent decode benchmarking under the same `<= 70%` VRAM and `<= 15 GiB` RAM contract.
