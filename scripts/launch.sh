@@ -3,11 +3,12 @@
 set -euo pipefail
 . "$(dirname "$0")/common.sh"
 
-PORT="${PORT:-8080}"
-HOST="${HOST:-127.0.0.1}"
+PORT="${PORT:-8989}"
+HOST="${HOST:-0.0.0.0}"
 KV_MODE="${KV_MODE:-int4}"
 MODE="${MODE:-dflash2}"
 MAX_SLOTS="${MAX_SLOTS:-1}"
+SAMPLING_PRESET="${SAMPLING_PRESET:-qwen4}"
 export BW_VRAM_CAP_MB="${BW_VRAM_CAP_MB:-10850}"
 export BW_CPU_THREADS="${BW_CPU_THREADS:-12}"
 export BW_RAM_CAP_MB="${BW_RAM_CAP_MB:-15360}"
@@ -27,6 +28,13 @@ if [ -f "$BW_PROFILE" ]; then
   PROF_ARG=(--expert-profile "$BW_PROFILE")
 fi
 
+SAMPLE_ARGS=(--sampling-preset "$SAMPLING_PRESET")
+[ -n "${DEFAULT_TEMP:-}" ] && SAMPLE_ARGS+=(--default-temperature "$DEFAULT_TEMP")
+[ -n "${DEFAULT_TOP_P:-}" ] && SAMPLE_ARGS+=(--default-top-p "$DEFAULT_TOP_P")
+[ -n "${DEFAULT_TOP_K:-}" ] && SAMPLE_ARGS+=(--default-top-k "$DEFAULT_TOP_K")
+[ -n "${DEFAULT_PRESENCE_PENALTY:-}" ] && SAMPLE_ARGS+=(--default-presence-penalty "$DEFAULT_PRESENCE_PENALTY")
+[ -n "${DEFAULT_REPETITION_PENALTY:-}" ] && SAMPLE_ARGS+=(--default-repetition-penalty "$DEFAULT_REPETITION_PENALTY")
+
 exec env PYTHONNOUSERSITE=1 "$PY_BIN" "$BW_SERVE" \
   --host "$HOST" \
   --port "$PORT" \
@@ -39,4 +47,5 @@ exec env PYTHONNOUSERSITE=1 "$PY_BIN" "$BW_SERVE" \
   --kv-mode "$KV_MODE" \
   --mode "$MODE" \
   --max-slots "$MAX_SLOTS" \
+  "${SAMPLE_ARGS[@]}" \
   "${PROF_ARG[@]}" "$@"

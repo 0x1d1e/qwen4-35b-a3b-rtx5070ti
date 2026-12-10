@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Shared environment defaults for Qwen4-35B-A3B-Cyber-Q4_K_M on RTX 5070 Ti (Blackwell sm_120a)
-export QWEN4_ROOT="${QWEN4_ROOT:-/home/kosal/qwen4-35b-a3b-rtx5070ti}"
+export QWEN4_ROOT="${QWEN4_ROOT:-/home/kosal/gemini-workspace/qwen4-35b-a3b-rtx5070ti}"
 export MODELS="${MODELS:-$QWEN4_ROOT/models}"
 export CYBER_GGUF="$MODELS/Qwen4-35B-A3B-Cyber-Q4_K_M/Qwen4-35B-A3B-Cyber-Q4_K_M.gguf"
 export CYBER_Q4IQ="$MODELS/Qwen4-35B-A3B-Cyber-Q4_K_M/cyber_q4km.q4iq"
