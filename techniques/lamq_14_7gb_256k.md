@@ -85,3 +85,11 @@
   - `2,048`-tok prefill: **`738.3 tok/s`** (`2.774s`, **`2.15x`** vs Wave 11 `343.0`, **`2.91x`** vs Wave 7 `253.9`, **`7.88x`** vs Wave 6 `93.7`), peak VRAM **`11,289.1 MiB`** (`69.2%`), **`0-DIFF=True`**.
   - `8,192`-tok prefill: **`339.3 tok/s`** (`24.145s`, **`1.56x`** vs Wave 11 `216.9`), peak VRAM **`11,333.1 MiB`** (`69.5%`).
   - `16,384`-tok prefill: **`215.8 tok/s`** (`75.939s`), peak VRAM **`11,369.1 MiB`** (`69.7%` <= 70%), RSS **`11,049.9 MiB`** (`10.79 GiB` <= 15 GiB).
+
+### Wave 14 — Stream-Ordered Per-Head `host_q8` FullAttn KV Bulk-DMA Staging (`benchmarks/wave14_longctx_squeeze.json`)
+- Post-Wave 13 profiling exposed a **`23.4x` cliff** in `FullAttn(10L)` once `end > indexer_budget` (`4096`): `174.2 ms` (Chunk 3) -> `4,084.7 ms` (Chunk 7) caused by 16K+ scattered PCIe UVA gathers inside `qsa_sparse_attn_fwd` when an entire layer's `host_q8` KV slice is only `8.5 MiB` @ 8K (`17 MiB` @ 16K).
+- Added `_install_fast_kv_prefill()` in `hybrid_residency.py`: for `T >= 64` and `end > budget` (capped `<= 96 MiB`, covering up to `~90K` context), copies each contiguous KV head `t[b, h, :end]` onto GDDR7 via stream-ordered `copy_(..., non_blocking=True)` (eliminating CPU `.contiguous()` GPU->CPU race conditions and achieving literal **`0.000e+00` max logit diff** on 5K prefill).
+- **Results (`vram_target=9600`, `chunk=1024`, `ALL_PASS=True`)**:
+  - `2,048`-tok prefill: **`749.3 tok/s`** (`2.733s`, **`8.00x`** vs Wave 6 `93.7`), peak VRAM **`11,249.1 MiB`** (`69.0%`), **`0-DIFF=True`**.
+  - `8,192`-tok prefill: **`771.2 tok/s`** (`10.622s`, **`2.27x`** vs Wave 13 `339.3`, **`3.99x`** vs Wave 7 `193.3`), peak VRAM **`11,293.1 MiB`** (`69.3%`).
+  - `16,384`-tok prefill: **`784.3 tok/s`** (`20.889s`, **`3.63x`** vs Wave 13 `215.8`), peak VRAM **`11,329.1 MiB`** (`69.5%` <= 70%), RSS **`11,005.2 MiB`** (`10.75 GiB` <= 15 GiB).

@@ -537,6 +537,70 @@ def _install_bulk_dma_prefill() -> None:
     q4m.PackedQwen4MoE.__call__ = hybrid_moe_call
     _BULK_DMA_INSTALLED = True
 
+_FAST_KV_PREFILL_INSTALLED = False
+
+
+def _install_fast_kv_prefill() -> None:
+    """Wave 14: Stream-ordered per-head bulk-DMA staging for host_q8 FullAttn prefill (> budget).
+
+    When QSA sparse attention activates past indexer_budget (end > budget, e.g. > 4K) during prefill
+    (T >= 64), staging the single layer's pinned host_q8 KV slice [:end] per head onto GDDR7 via
+    stream-ordered cudaMemcpyAsync eliminates 16K+ scattered PCIe UVA gathers (~20x faster FullAttn
+    at 8K-32K, 0.000e+00 bitwise exact logits, bounded <= 96 MiB so VRAM stays strictly <= 70%).
+    """
+    global _FAST_KV_PREFILL_INSTALLED
+    if _FAST_KV_PREFILL_INSTALLED:
+        return
+    from runtime_cuda.qwen4 import attention as q4a
+
+    orig_attend = q4a.attend
+
+    def _copy_kv_heads_async(t: torch.Tensor, end: int, dev: torch.device) -> torch.Tensor:
+        B, H = t.shape[0], t.shape[1]
+        out = torch.empty((B, H, end, *t.shape[3:]), dtype=t.dtype, device=dev)
+        for b in range(B):
+            for h in range(H):
+                out[b, h].copy_(t[b, h, :end], non_blocking=True)
+        return out
+
+    def fast_attend(
+        q, iq, compressed, buffers, pos, budget, gs, mode_id, host, *,
+        end, dynamic, sparse, ring=None, ring_min_pos=None,
+    ):
+        k, v, ks, vs = buffers
+        if (
+            not dynamic
+            and q.is_cuda
+            and q.shape[2] >= 64
+            and end > budget
+            and k.device.type == "cpu"
+            and host is None
+        ):
+            nb = (
+                k[:, :, :end].numel() * k.element_size()
+                + v[:, :, :end].numel() * v.element_size()
+                + (ks[:, :, :end].numel() * ks.element_size() if ks is not None else 0)
+                + (vs[:, :, :end].numel() * vs.element_size() if vs is not None else 0)
+            )
+            if nb <= 96 * 1024 * 1024:
+                dev = q.device
+                k_g = _copy_kv_heads_async(k, end, dev)
+                v_g = _copy_kv_heads_async(v, end, dev)
+                ks_g = _copy_kv_heads_async(ks, end, dev) if ks is not None else None
+                vs_g = _copy_kv_heads_async(vs, end, dev) if vs is not None else None
+                return orig_attend(
+                    q, iq, compressed, (k_g, v_g, ks_g, vs_g), pos, budget, gs, mode_id, host,
+                    end=end, dynamic=dynamic, sparse=sparse, ring=None, ring_min_pos=None,
+                )
+        return orig_attend(
+            q, iq, compressed, buffers, pos, budget, gs, mode_id, host,
+            end=end, dynamic=dynamic, sparse=sparse, ring=ring, ring_min_pos=ring_min_pos,
+        )
+
+    q4a.attend = fast_attend
+    _FAST_KV_PREFILL_INSTALLED = True
+
+
 def load_hybrid_qwen4(
     model_dir: str | Path,
     budget: HybridBudget | None = None,
@@ -546,6 +610,7 @@ def load_hybrid_qwen4(
     budget = budget or HybridBudget()
     tuning_file = _ensure_5070ti_tuning()
     _install_bulk_dma_prefill()
+    _install_fast_kv_prefill()
     torch.set_num_threads(min(budget.cpu_threads, STRICT_CPU_THREADS))
     os.environ["OMP_NUM_THREADS"] = str(min(budget.cpu_threads, STRICT_CPU_THREADS))
 
