@@ -72,19 +72,28 @@ def send_gen(proc: subprocess.Popen, mode: str, max_new: int, ids: list[int]) ->
 
 
 def iter_magicoder_seqs(tok: Tokenizer, max_seq_len: int = 1536, min_seq_len: int = 128):
-    from datasets import load_dataset
-    ds = load_dataset("ise-uiuc/Magicoder-OSS-Instruct-75K", split="train", streaming=True)
-    for row in ds:
-        prob = row.get("problem") or ""
-        sol = row.get("solution") or ""
-        if not prob or not sol:
-            continue
-        ids = tok.encode(format_chat_qa(prob, sol), add_special_tokens=False).ids
-        if len(ids) < min_seq_len:
-            continue
-        if len(ids) > max_seq_len:
-            ids = ids[:max_seq_len]
-        yield ids
+    from huggingface_hub import hf_hub_download
+    jsonl_path = hf_hub_download(
+        "ise-uiuc/Magicoder-OSS-Instruct-75K",
+        "data-oss_instruct-decontaminated.jsonl",
+        repo_type="dataset",
+    )
+    with open(jsonl_path, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            row = json.loads(line)
+            prob = row.get("problem") or ""
+            sol = row.get("solution") or ""
+            if not prob or not sol:
+                continue
+            ids = tok.encode(format_chat_qa(prob, sol), add_special_tokens=False).ids
+            if len(ids) < min_seq_len:
+                continue
+            if len(ids) > max_seq_len:
+                ids = ids[:max_seq_len]
+            yield ids
 
 
 def main():
@@ -122,11 +131,9 @@ def main():
             meta = json.loads(done_flag.read_text())
             tot_dumped += meta.get("tokens", 0)
             # Advance iterator proportionally so resumed shards don't duplicate
-            if shard_idx > 0 or args.skip_onpolicy:
-                skipped = 0
-                while skipped < meta.get("seqs", 0):
-                    next(seq_iter, None)
-                    skipped += 1
+            to_skip = meta.get("magicoder_seqs", meta.get("seqs", 0) if (shard_idx > 0 or args.skip_onpolicy) else 0)
+            for _ in range(to_skip):
+                next(seq_iter, None)
             print(f"[shard {shard_idx:03d}] SKIP (already done: {meta.get('tokens', 0)} tok)", flush=True)
             continue
 
@@ -156,12 +163,14 @@ def main():
                 proc_g.stdin.write("QUIT\n"); proc_g.stdin.flush(); proc_g.wait()
 
         # Fill remainder of shard from Magicoder-OSS-Instruct-75K
+        magicoder_seqs = 0
         while toks_this < target_this:
             s = next(seq_iter, None)
             if s is None:
                 break
             seqs.append(s)
             toks_this += len(s)
+            magicoder_seqs += 1
 
         tmp_path = str(shard_path) + ".tmp"
         if os.path.exists(tmp_path):
@@ -170,18 +179,20 @@ def main():
         print(f"[shard {shard_idx:03d}] Dumping {len(seqs)} seqs ({toks_this} tok) -> {shard_path.name}...", flush=True)
         ts = time.monotonic()
         proc = start_engine(dump_path=tmp_path)
+        dumped_so_far = 0
         try:
             for idx, s in enumerate(seqs):
                 send_gen(proc, "nospec", 1, s)
+                dumped_so_far += len(s)
                 if (idx + 1) % 50 == 0 or (idx + 1) == len(seqs):
                     dt = time.monotonic() - ts
-                    print(f"  [shard {shard_idx:03d} {idx+1}/{len(seqs)}] {toks_this / max(dt, 1e-3):.0f} tok/s (elapsed={dt:.1f}s)", flush=True)
+                    print(f"  [shard {shard_idx:03d} {idx+1}/{len(seqs)}] {dumped_so_far}/{toks_this} tok ({dumped_so_far / max(dt, 1e-3):.0f} tok/s, elapsed={dt:.1f}s)", flush=True)
         finally:
             proc.stdin.write("QUIT\n"); proc.stdin.flush(); proc.wait()
 
         os.replace(tmp_path, shard_path)
         sz_mb = shard_path.stat().st_size / (1024 * 1024)
-        done_flag.write_text(json.dumps({"shard": shard_idx, "seqs": len(seqs), "tokens": toks_this, "size_mb": round(sz_mb, 1)}))
+        done_flag.write_text(json.dumps({"shard": shard_idx, "seqs": len(seqs), "magicoder_seqs": magicoder_seqs, "tokens": toks_this, "size_mb": round(sz_mb, 1)}))
         tot_dumped += toks_this
         print(f"[shard {shard_idx:03d}] DONE: {toks_this} tok ({sz_mb:.1f} MiB) | total={tot_dumped}/{args.target_tokens} elapsed={time.monotonic()-t0:.1f}s", flush=True)
 
