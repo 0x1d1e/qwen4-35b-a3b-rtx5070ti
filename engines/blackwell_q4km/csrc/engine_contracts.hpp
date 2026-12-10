@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cstdint>
+#include <cmath>
 #include <cstdio>
 
 namespace bw_contract {
@@ -81,6 +82,80 @@ struct SpeculativeStateGuard {
     void abort_verify() {
         in_verify_epoch = false;
         verify_depth    = 0;
+    }
+};
+
+// Canonical Wave 108 confidence-gated speculative verify-width policy over T in {4, 6, 8}.
+// Uses exact post-selector top-16 softmax probabilities for the current draft block plus
+// online-calibrated temperature exponent (q_s = p_s^gamma) and per-width step latency EMAs.
+struct ConfidenceVerifyPolicy {
+    static constexpr int NUM_WIDTHS = 3;
+    static constexpr int T_GRID[NUM_WIDTHS] = {4, 6, 8};
+
+    float lat_ms[NUM_WIDTHS] = {24.0f, 27.0f, 30.0f};
+    float gamma = 1.15f; // >1 softens overconfident top-16 probs while preserving p=0 and p=1
+
+    void reset() {
+        lat_ms[0] = 24.0f;
+        lat_ms[1] = 27.0f;
+        lat_ms[2] = 30.0f;
+        gamma = 1.15f;
+    }
+
+    static int width_to_index(int vt) {
+        if (vt <= 4) return 0;
+        if (vt <= 6) return 1;
+        return 2;
+    }
+
+    float expected_accepted(const float probs[7], int vt) const {
+        int drafts = std::max(0, std::min(7, vt - 1));
+        float ea = 1.0f;
+        float surv = 1.0f;
+        for (int s = 0; s < drafts; ++s) {
+            float p = probs[s];
+            if (p < 1e-4f) p = 1e-4f;
+            if (p > 0.9995f) p = 0.9995f;
+            float q = powf(p, gamma);
+            if (q < 0.005f) q = 0.005f;
+            if (q > 0.999f) q = 0.999f;
+            surv *= q;
+            ea += surv;
+        }
+        return ea;
+    }
+
+    int select_verify_width(const float probs[7]) const {
+        int best_T = T_GRID[0];
+        float best_tps = -1.0f;
+        for (int i = 0; i < NUM_WIDTHS; ++i) {
+            int cand_T = T_GRID[i];
+            float ea = expected_accepted(probs, cand_T);
+            float el = std::max(5.0f, lat_ms[i]);
+            float tps = ea / el;
+            if (tps > best_tps) {
+                best_tps = tps;
+                best_T = cand_T;
+            }
+        }
+        return best_T;
+    }
+
+    void observe_step(int used_vt, int n_acc, float step_ms, const float probs[7]) {
+        float clamped_ms = std::max(5.0f, std::min(200.0f, step_ms));
+        int idx = width_to_index(used_vt);
+        lat_ms[idx] = 0.82f * lat_ms[idx] + 0.18f * clamped_ms;
+        // Preserve soft monotonicity across {4, 6, 8} so unvisited widths stay well-ordered.
+        if (lat_ms[1] < lat_ms[0] + 0.25f) lat_ms[1] = lat_ms[0] + 0.25f;
+        if (lat_ms[2] < lat_ms[1] + 0.25f) lat_ms[2] = lat_ms[1] + 0.25f;
+
+        if (used_vt > 1 && n_acc >= 1) {
+            float pred_acc = expected_accepted(probs, used_vt);
+            float err = (float)n_acc - pred_acc; // negative = overconfident -> increase gamma
+            gamma -= 0.04f * err;
+            if (gamma < 0.50f) gamma = 0.50f;
+            if (gamma > 3.00f) gamma = 3.00f;
+        }
     }
 };
 

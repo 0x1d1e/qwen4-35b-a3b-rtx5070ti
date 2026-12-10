@@ -3838,7 +3838,8 @@ __global__ void __launch_bounds__(512) k_df_selector_greedy_iq(
     const __nv_bfloat16* __restrict__ h_proj,   // [7, 256]
     const __nv_bfloat16* __restrict__ pred_cb,  // [248320, 256] (zero-copy UVA pinned host RAM!)
     const __nv_bfloat16* __restrict__ succ_cb,  // [248320, 256] (zero-copy UVA pinned host RAM!)
-    int64_t* __restrict__ out_block             // [8] = [anchor, d1..d7]
+    int64_t* __restrict__ out_block,            // [8] = [anchor, d1..d7]
+    float* __restrict__ out_probs = nullptr     // optional [7] post-selector top-16 softmax probs
 ) {
     int tid = threadIdx.x, c = tid >> 5, lane = tid & 31;
     __shared__ int64_t s_cur;
@@ -3875,6 +3876,12 @@ __global__ void __launch_bounds__(512) k_df_selector_greedy_iq(
             for (int k = 1; k < 16; ++k) if (s_sc[k] > best_sc) { best_sc = s_sc[k]; best_c = k; }
             s_cur = cand_ids[s * 16 + best_c];
             out_block[1 + s] = s_cur;
+            if (out_probs) {
+                float sum_exp = 0.0f;
+                #pragma unroll
+                for (int k = 0; k < 16; ++k) sum_exp += __expf(s_sc[k] - best_sc);
+                out_probs[s] = 1.0f / sum_exp;
+            }
         }
         __syncthreads();
     }

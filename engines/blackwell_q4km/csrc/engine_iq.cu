@@ -315,6 +315,7 @@ struct Qwen4IQEngine {
     bool use_dynamic_residency   = true;
     bool use_cpu_cold_moe        = true;
     bool use_adaptive_spec       = true;
+    bool use_conf_spec           = true;
     std::vector<uint32_t> h_exp_hist = std::vector<uint32_t>(NUM_LAYERS * NUM_EXPERTS, 0);
     int  cpu_cold_threads        = 24;
     int  gpu_cold_pct            = -1; // -1 = auto (35% when max_slots > 1, else 0%)
@@ -357,7 +358,7 @@ struct Qwen4IQEngine {
     __nv_bfloat16* h_embed_hyper_tmp = nullptr; // [512, 8192] pinned (8 MiB)
     __nv_bfloat16* h_df_anchor_emb   = nullptr; // [2048] pinned (4 KB)
     __nv_bfloat16* d_df_mask7        = nullptr; // [7, 2048] VRAM (28 KB)
-    struct PinnedStepIO { StepIn in; StepOut out; int64_t draft_blk[128]; int64_t verify_ids[128]; };
+    struct PinnedStepIO { StepIn in; StepOut out; int64_t draft_blk[128]; int64_t verify_ids[128]; float df_probs[8]; };
     PinnedStepIO* h_io = nullptr;
     StepIn*  d_step_in  = nullptr;
     StepOut* d_step_out = nullptr;
@@ -531,6 +532,7 @@ struct Qwen4IQEngine {
     float *d_df_part_v = nullptr, *d_df_top16_v = nullptr;
     int   *d_df_part_i = nullptr;
     int64_t *d_df_top16_i = nullptr, *d_df_anchor = nullptr, *d_df_block = nullptr;
+    float* d_df_probs = nullptr;
 
     // CUDA Graphs (0 CPU launch overhead for T=1/8/16/32/64, DFlash2+Verify mega-graph, and commit[1..8]!)
     cudaGraphExec_t graph_t1_dense         = nullptr;
@@ -813,6 +815,7 @@ struct Qwen4IQEngine {
         cpu_cold_threads = std::min(cpu_cold_threads, 12);
         if (const char* e = std::getenv("BW_CPU_THREADS")) { int v = atoi(e); if (v >= 1 && v <= 12) cpu_cold_threads = v; else if (v > 12) cpu_cold_threads = 12; }
         if (const char* e = std::getenv("BW_ADAPTIVE_SPEC")) use_adaptive_spec = (atoi(e) != 0);
+        if (const char* e = std::getenv("BW_CONF_SPEC")) use_conf_spec = (atoi(e) != 0);
         if (const char* e = std::getenv("BW_GPU_COLD_PCT")) { int v = atoi(e); if (v >= 0 && v <= 100) gpu_cold_pct = v; }
         int env_vram_cap = 0; if (const char* ev = std::getenv("BW_VRAM_CAP_MB")) env_vram_cap = atoi(ev);
         nvme_cold_pct = (ram_cap_mb <= 15360 && env_vram_cap < 10400) ? 13 : 0;
@@ -1567,6 +1570,7 @@ struct Qwen4IQEngine {
         d_df_ctx_len = &d_step_in->df_ctx_len;
         CUDA_CHECK(cudaHostAlloc(&h_io, sizeof(PinnedStepIO), cudaHostAllocMapped));
         CUDA_CHECK(cudaHostGetDevicePointer(&d_step_out, &h_io->out, 0));
+        CUDA_CHECK(cudaHostGetDevicePointer(&d_df_probs, h_io->df_probs, 0));
 
         CUDA_CHECK(cudaMalloc(&d_hyper,  (size_t)C * HC_DIM * sizeof(__nv_bfloat16)));
         CUDA_CHECK(cudaMalloc(&d_normed, (size_t)C * HC_DIM * sizeof(__nv_bfloat16)));
@@ -3208,7 +3212,7 @@ struct Qwen4IQEngine {
         GMat hp_m{reinterpret_cast<const uint8_t*>(df_sel_hproj), GGML_TYPE_BF16, 256, 2048, 4096, 256*4096, false};
         matmul_iq(hp_m, d_df_xn + HIDDEN_SIZE, nullptr, d_df_hproj, 7, false);
         k_df_selector_greedy_iq<<<1, 512, 0, stream>>>(
-            d_df_anchor, d_df_top16_i, d_df_top16_v, d_df_hproj, d_df_pred_cb, d_df_succ_cb, d_df_block);
+            d_df_anchor, d_df_top16_i, d_df_top16_v, d_df_hproj, d_df_pred_cb, d_df_succ_cb, d_df_block, d_df_probs);
     }
 
     // ========================================================================
@@ -3505,6 +3509,7 @@ struct Qwen4IQEngine {
         float lat_base = 88.0f;
         float lat_slope = 1.2f;
         int cur_df_T = cold_adaptive ? 8 : df_verify_T;
+        bw_contract::ConfidenceVerifyPolicy conf_policy;
         int64_t* draft_blk  = h_io->draft_blk;
         int64_t* verify_ids = h_io->verify_ids;
         uint64_t rf_steps[17]{}, rf_acc[17]{}, rf_uniq[17]{}, rf_bytes[17]{}, rf_cassign[17]{}, rf_tassign[17]{};
@@ -3626,6 +3631,10 @@ struct Qwen4IQEngine {
                 if (ple_on_demand || (use_cpu_cold_moe && vram_experts < total_experts)) {
                     if (embed_on_demand) cpu_df_embed_anchor_to_device(anchor);
                     CUDA_CHECK(cudaGraphLaunch(graph_df_draft, stream));
+                    if (cold_adaptive && use_conf_spec) {
+                        CUDA_CHECK(cudaStreamSynchronize(stream));
+                        vt = conf_policy.select_verify_width(h_io->df_probs);
+                    }
                     CUDA_CHECK(cudaMemcpyAsync(d_tok_ids, d_df_block, vt * sizeof(int64_t), cudaMemcpyDeviceToDevice, stream));
                     forward_target_body(vt, true, sparse, d_pos, 0, true);
                     k_df_pack_step_res<<<1, 32, 0, stream>>>(d_out_ids, d_df_block, d_step_out, vt);
@@ -3680,6 +3689,9 @@ struct Qwen4IQEngine {
             }
             if (cold_adaptive && !got_lookup && used_vt > 0) {
                 float step_ms = (float)((now_sec() - step_t0) * 1e3);
+                if (use_conf_spec) {
+                    conf_policy.observe_step(used_vt, n_acc, step_ms, h_io->df_probs);
+                }
                 if (step_ms < 5.0f) step_ms = 5.0f;
                 if (step_ms > 200.0f) step_ms = 200.0f;
                 int tested = std::min(n_acc, used_vt - 1);

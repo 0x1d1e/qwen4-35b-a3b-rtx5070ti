@@ -29,6 +29,27 @@ int main() {
     assert(sg.committed_pos == 109);
     assert(sg.in_verify_epoch == false);
 
+        // 3. ConfidenceVerifyPolicy (Wave 108) selection, latency sensitivity & bounded calibration
+    bw_contract::ConfidenceVerifyPolicy cp;
+    cp.reset();
+    float low_p[7]  = {0.20f, 0.20f, 0.20f, 0.20f, 0.20f, 0.20f, 0.20f};
+    float high_p[7] = {0.98f, 0.98f, 0.98f, 0.98f, 0.98f, 0.98f, 0.98f};
+    float mid_p[7]  = {0.95f, 0.95f, 0.90f, 0.85f, 0.25f, 0.20f, 0.15f};
+    assert(cp.select_verify_width(low_p) == 4);
+    assert(cp.select_verify_width(high_p) == 8);
+    assert(cp.select_verify_width(mid_p) == 6);
+    float ea4 = cp.expected_accepted(high_p, 4);
+    float ea8 = cp.expected_accepted(high_p, 8);
+    assert(ea8 > ea4 && ea4 > 3.5f);
+    // Repeated overconfidence drives gamma up within [0.50, 3.00]
+    for (int i = 0; i < 60; ++i) cp.observe_step(8, 1, 35.0f, mid_p);
+    assert(cp.gamma > 1.50f && cp.gamma <= 3.00f);
+    // Repeated full acceptance drives gamma back down within bounds
+    for (int i = 0; i < 120; ++i) cp.observe_step(8, 8, 30.0f, mid_p);
+    assert(cp.gamma >= 0.50f && cp.gamma < 1.15f);
+    // Monotonic latency invariant preserved
+    assert(cp.lat_ms[0] < cp.lat_ms[1] && cp.lat_ms[1] < cp.lat_ms[2]);
+
     printf("test_contracts.cpp: ALL PASS\n");
     return 0;
 }
