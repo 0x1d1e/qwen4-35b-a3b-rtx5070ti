@@ -7,8 +7,8 @@
 | Dense Attn / GDN / Shared Experts / `lm_head` | `Q8_0`, `BF16`, `F32`, `Q4_K` | 2.50 GiB | 100% GDDR7 (`s8tc_packed` INT8-TC) |
 | INT4 KV Cache (`131,072` ctx, 10 QSA layers) | `INT4` | 0.68 GiB | 100% GDDR7 |
 | DFlash2 Speculative Drafter | `Q4_0` | 0.40 GiB | 100% GDDR7 (`graph_df_draft`, per-step confidence `vt ∈ {4, 6, 8}`, 0-DIFF) |
-| Routed MoE Experts (40L × 256E) | `Q4_K` | 16.88 GiB | Hot (~41% + idle prefill slab) in GDDR7; cold in DDR5 via 12T sysfs-pinned AVX-VNNI |
-| PLE N-gram Table (`per_layer_token_embd`) | `IQ4_NL` | 10.73 GiB | NVMe `O_DIRECT` + 20 MiB lock-free RAM cache + async Layer-0 prefetch |
+| Routed MoE Experts (40L × 256E) | `Q4_K` | 16.88 GiB | Hot (~41% + idle prefill slab) in GDDR7; cold in DDR5 via 12T LPT-pipelined AVX-VNNI |
+| PLE N-gram Table (`per_layer_token_embd`) | `IQ4_NL` | 10.73 GiB | NVMe `O_DIRECT` + 20 MiB lock-free RAM cache + Layer-0 GPU overlap |
 | Token Embeddings (`token_embd`) | `BF16` | 0.95 GiB | NVMe `O_DIRECT` + 16 MiB lock-free RAM cache |
 
 ## Completed Milestones
@@ -19,7 +19,8 @@
 - **Wave 102 (`d05c466`)**: DDD + Pragmatic Refactor — fail-closed `RELEASE_GATE`, canonical eager/graph layer helpers (`run_layer_pre_canonical` / `run_layer_moe_canonical`), `engine_contracts.hpp` (`MemoryBudgetContract`, `SpeculativeStateGuard`), sysfs topology discovery with affinity verification, bounded serving worker lifecycle with request deadlines.
 - **Waves 103–105 (`7d2bac5`–`3a8e29a`)**: Persistent grow-only `ColdMoeWorkerPool`, canonical 4-row `MT ∈ {1,2}` AVX-VNNI microkernel, lock-free zero-barrier Phase 1→2 work-stealing, async Layer-0 PLE prefetch, and certified 131K occupied sweep (`6/6` needle, `102.9 tok/s`).
 - **Waves 106–107 (`f68e1de`–`a9a4e80`)**: Canonical `compute_output_hc_hidden()` + `TRC2` teacher-state dumper (`94.97%` argmax match), 110K-token coding trace collector, `Q4IQCodec` + bit-exact GPU `q4_0_ste` + `topk_soft_kl_loss` distillation trainer. Stock `dflash2_q4.q4iq` empirically retained (`4.635` vs `4.612 E[acc]` on held-out coding traces).
-- **Wave 108 (`b296539` / `8417300`)**: Canonical `ConfidenceVerifyPolicy` (`engine_contracts.hpp`) reading exact post-selector top-16 softmax probabilities from `k_df_selector_greedy_iq` via zero-copy `PinnedStepIO::df_probs[8]`. Paired coding gains **`+3.9%` to `+14.3%`** (`RUST_1K 130.1`, `CODE_1K 142.7`, `CODE_EDIT_1K 168.3`, `VERBATIM_EDIT 205.0 / 236.5 pk`, `SUSTAINED_16K 125.4`), and certified 131K occupied sweep (**`6/6` needle PASS**, **`116.7 tok/s`** sustained over `16,368` tok at `112K→131K`).
+- **Wave 108 (`b296539` / `8417300`)**: Canonical `ConfidenceVerifyPolicy` (`engine_contracts.hpp`) reading exact post-selector top-16 softmax probabilities from `k_df_selector_greedy_iq` via zero-copy `PinnedStepIO::df_probs[8]`. Paired coding gains `+3.9%` to `+14.3%` and `112K→131K` occupied decode at `116.7 tok/s`.
+- **Wave 109 (`c5de07c`)**: Canonical `ColdSchedulePolicy` (`BW_COLD_SCHED_LPT=1`) applying LPT descending-`M` ordering + zero-barrier pipelined 16-tile GU→DN work-stealing across all multi-thread layers (`n_groups <= 128`), plus Layer-0 decode PLE overlap (`BW_DECODE_PLE_OVERLAP=1`). Certified `n=3` suite (`VERBATIM_EDIT 224.8 med / 252.3 pk`, `TOOL_CALLING 112.6`, `CYBER_AUDIT_1K 121.7`, `REASONING_4K 135.7`, `RUST_1K 132.7`) and 131K occupied sweep (`6/6` needle PASS, `8K–124K` `87.9–109.0` dec, `112K→128K` `115.3` dec, `59.4%` VRAM, `13.20 GiB` RAM).
 
 ## Empirically Rejected Hypotheses (Fail-Closed Under DoD)
 
@@ -28,8 +29,10 @@
 - **4-width verify grid `{2, 4, 6, 8}` (`B=2` CUDA graph)**: 0-DIFF PASS, but fixed per-step GPU/attention/PLE latency made `B=2` sub-optimal (`RUST_1K 130.1 → 115.1`, `CODE_1K 142.7 → 134.3`).
 - **Cross-request persistent `ConfidenceVerifyPolicy`**: 0-DIFF PASS, but carrying `gamma` and `lat_ms` across unrelated prompts poisoned subsequent prompts (`RUST_1K 130.1 → 120.2`, `CODE_1K 142.7 → 124.5`).
 - **`_MM_HINT_NTA` + inner-loop block-ahead prefetch in `cpu_cold_moe.hpp`**: Regressed `RUST_1K` (`130.1 → 127.7`) and broke 0-DIFF parity (`idx 137 / 184`).
+- **`QWEN4_PF_CHUNK > 512` (768/1024)**: `h_ple_emb_tmp` is sized for 512 tokens and larger chunks steal `~125` hot VRAM experts (`3078 → 2953`) from decode under `BW_VRAM_CAP_MB=10850`.
 
 ## Open Directions
 
 1. **Multi-Million-Token On-Policy DFlash2 Distillation**: Scaling `TRC2` collection + Soft-KL training from `110K` tokens to `>= 2M` diverse coding/tool/edit tokens to push `E[acc]` past stock `4.635`.
 2. **Continuous Batching Throughput (`--serve-batch`)**: Multi-request concurrent decode benchmarking under the same `<= 70%` VRAM and `<= 15 GiB` RAM contract.
+3. **Chunked Prefill PLE Pipelining**: Pushing dense `8K–124K` prefill past `~900 tok/s` without shrinking decode hot-expert residency.

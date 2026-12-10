@@ -11,7 +11,7 @@
 # Build specialized Blackwell sm_120a + AVX-VNNI binary
 make -C engines/blackwell_q4km
 
-# Run C++ contract unit tests (MemoryBudgetContract, SpeculativeStateGuard, ConfidenceVerifyPolicy)
+# Run C++ contract unit tests (MemoryBudgetContract, SpeculativeStateGuard, ConfidenceVerifyPolicy, ColdSchedulePolicy)
 g++ -std=c++17 -O2 -Wall -Wextra tests/test_contracts.cpp -o /tmp/test_contracts \
   && /tmp/test_contracts && rm -f /tmp/test_contracts
 
@@ -22,22 +22,24 @@ g++ -std=c++17 -O2 -Wall -Wextra tests/test_contracts.cpp -o /tmp/test_contracts
 ## 3. Run Benchmarks
 
 ```bash
-# Full Wave 108 certified suite (n=3 + 0-DIFF parity + 5/5 tool gate + fail-closed release gate)
-BW_VRAM_CAP_MB=10850 BW_RAM_CAP_MB=15360 BW_CPU_THREADS=12 BW_CONF_SPEC=1 \
+# Full Wave 109 certified suite (n=3 + 0-DIFF parity + 5/5 tool gate + fail-closed release gate)
+BW_VRAM_CAP_MB=10850 BW_RAM_CAP_MB=15360 BW_CPU_THREADS=12 \
+BW_CONF_SPEC=1 BW_COLD_SCHED_LPT=1 BW_DECODE_PLE_OVERLAP=1 \
 /opt/miniforge/envs/torch/bin/python3 -u scripts/bench_protocol_v2.py \
   --backend blackwell --mode dflash2 --trials 3 \
-  --out benchmarks/wave108_repro_n3.json
+  --out benchmarks/wave109_repro_n3.json
 
 # Full 8K–124K + 112K->16K occupied-context sweep (6/6 needle recall)
-BW_VRAM_CAP_MB=10850 BW_RAM_CAP_MB=15360 BW_CPU_THREADS=12 BW_CONF_SPEC=1 \
+BW_VRAM_CAP_MB=10850 BW_RAM_CAP_MB=15360 BW_CPU_THREADS=12 \
+BW_CONF_SPEC=1 BW_COLD_SCHED_LPT=1 BW_DECODE_PLE_OVERLAP=1 \
 /opt/miniforge/envs/torch/bin/python3 -u scripts/bench_protocol_v2.py \
   --select none --occupied-sweep \
-  --out benchmarks/wave108_occupied_repro.json
+  --out benchmarks/wave109_occupied_repro.json
 
-# Optional A/B comparison disabling confidence-gated verify width (legacy lagging EMA)
-BW_CONF_SPEC=0 /opt/miniforge/envs/torch/bin/python3 -u scripts/bench_protocol_v2.py \
-  --trials 3 --skip-parity --select RUST_1K,CODE_1K,CODE_EDIT_1K \
-  --out /tmp/ab_conf0.json
+# Optional A/B toggles (disable Wave 109 LPT scheduler / L0 PLE overlap or Wave 108 confidence gating)
+BW_COLD_SCHED_LPT=0 BW_DECODE_PLE_OVERLAP=0 /opt/miniforge/envs/torch/bin/python3 -u scripts/bench_protocol_v2.py \
+  --trials 3 --skip-parity --select RUST_1K,CODE_1K,CODE_EDIT_1K,VERBATIM_EDIT \
+  --out /tmp/ab_w108.json
 ```
 
 ## 4. Launch OpenAI-Compatible Server

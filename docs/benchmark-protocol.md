@@ -12,7 +12,7 @@ Runner: `scripts/bench_protocol_v2.py`.
 | Peak VRAM | `BW_VRAM_CAP_MB=10850` (`<= 70%` / `11,412 MiB` global) | 50 ms `nvidia-smi` polling (zero samples = FAIL) |
 | Mean GPU Util | `<= 70%` (decode workloads) | 50 ms continuous polling |
 | Host RAM | `BW_RAM_CAP_MB=15360` (`<= 15.0 GiB` process tree + page-cache delta) | 50 ms `/proc` polling (zero samples = FAIL) |
-| Decoding | `temperature=0, top_k=1`, `BW_GPU_COLD_PCT=0`, `BW_CONF_SPEC=1` | Deterministic greedy |
+| Decoding | `temperature=0, top_k=1`, `BW_GPU_COLD_PCT=0`, `BW_CONF_SPEC=1`, `BW_COLD_SCHED_LPT=1`, `BW_DECODE_PLE_OVERLAP=1` | Deterministic greedy |
 
 ## Fail-Closed Release Gate
 
@@ -25,5 +25,5 @@ Every run evaluates `evaluate_release_gate()` and exits **nonzero** if any manda
 
 ## Workloads
 
-- **Standard Decode Suite**: `RUST_1K` (1,024 tok, n=3), `CODE_1K` (1,024 tok, n=3), `CODE_EDIT_1K` (1,024 tok, n=3), `VERBATIM_EDIT` (893 tok, n=3), `CYBER_AUDIT_1K` (1,024 tok, n=3), `SUSTAINED_2K` (2,048 tok), `REASONING_4K` (4,096 tok), `TOOL_CALLING` (5/5 gate), `SUSTAINED_16K` (16,384 max).
+- **Standard Decode Suite**: `RUST_1K` (1,024 tok, n=3), `CODE_1K` (1,024 tok, n=3), `CODE_EDIT_1K` (1,024 tok, n=3), `VERBATIM_EDIT` (893 tok, n=3), `CYBER_AUDIT_1K` (1,024 tok, n=3), `SUSTAINED_2K` (2,048 tok), `REASONING_4K` (4,096 tok), `TOOL_CALLING` (5/5 gate), `SUSTAINED_16K` (16,384 max), `AGENTIC_REAL` (3-turn real-repo workflow).
 - **Occupied-Context Sweep (`--occupied-sweep`)**: `occ_8k`, `occ_32k`, `occ_64k`, `occ_96k`, `occ_124k` (128 gen + needle), plus `occ_112k_gen_16k` (114,688 prompt + up to 16,384 gen + needle).
