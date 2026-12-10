@@ -1023,7 +1023,7 @@ def make_handler(ctx: ServerContext):
             include_usage = bool((body.get("stream_options") or {}).get("include_usage", False))
             max_tokens = body.get("max_completion_tokens") or body.get("max_tokens") or ctx.default_max_tokens
             try:
-                max_tokens = max(1, int(max_tokens))
+                max_tokens = max(1, min(16384, int(max_tokens)))
             except Exception:
                 max_tokens = ctx.default_max_tokens
 

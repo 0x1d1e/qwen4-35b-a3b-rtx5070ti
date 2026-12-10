@@ -346,6 +346,7 @@ struct Qwen4IQEngine {
     std::vector<int> h_kv_page_table;
     std::vector<int> kv_free_pages;
     std::vector<int> slot_kv_pages[16];
+    int slot_kv_reserved_pages[16]{};
     int64_t*       d_ple_prev_all = nullptr;
     __nv_bfloat16* d_ple_conv_state_all = nullptr;
     float*         d_gdn_state_all[30]{};
@@ -1768,7 +1769,7 @@ struct Qwen4IQEngine {
         kv_free_pages.reserve(kv_num_pages);
         // Push in descending order so pop_back() hands out lowest physical pages first (contiguous for solo user!)
         for (int p = kv_num_pages - 1; p >= 0; --p) kv_free_pages.push_back(p);
-        for (int s = 0; s < 16; ++s) slot_kv_pages[s].clear();
+        for (int s = 0; s < 16; ++s) { slot_kv_pages[s].clear(); slot_kv_reserved_pages[s] = 0; }
         if (d_kv_page_table) {
             CUDA_CHECK(cudaMemcpy(d_kv_page_table, h_kv_page_table.data(),
                                   h_kv_page_table.size() * sizeof(int), cudaMemcpyHostToDevice));
@@ -1781,6 +1782,16 @@ struct Qwen4IQEngine {
 
     int kv_pages_needed_for(int tokens) const {
         return (tokens <= 0) ? 0 : ((tokens + KV_PAGE_TOKENS - 1) / KV_PAGE_TOKENS);
+    }
+
+    int kv_total_reserved_pages() const {
+        int tot = 0;
+        for (int s = 0; s < max_slots; ++s) tot += slot_kv_reserved_pages[s];
+        return tot;
+    }
+
+    int kv_unreserved_pages() const {
+        return std::max(0, kv_num_pages - kv_total_reserved_pages());
     }
 
     bool ensure_slot_kv_pages(int slot, int needed_tokens) {
@@ -1808,6 +1819,7 @@ struct Qwen4IQEngine {
 
     void release_slot_kv_pages(int slot) {
         if (!d_kv_page_table || slot < 0 || slot >= max_slots) return;
+        slot_kv_reserved_pages[slot] = 0;
         auto& owned = slot_kv_pages[slot];
         if (owned.empty()) return;
         // Return pages in reverse so lowest page indices stay near the top of kv_free_pages
@@ -4676,12 +4688,15 @@ int main(int argc, char** argv) {
                     std::lock_guard<std::mutex> lk(q_mtx);
                     if (pending.empty()) break;
                     if (eng.d_kv_page_table != nullptr) {
-                        int need_pg = eng.kv_pages_needed_for((int)pending.front().prompt.size() + 2);
-                        if (need_pg > eng.kv_num_pages) {
+                        const auto& cand = pending.front();
+                        int peak_toks = std::min(max_ctx_limit, (int)cand.prompt.size() + cand.max_new + 1);
+                        int res_pg = eng.kv_pages_needed_for(peak_toks);
+                        int prompt_pg = eng.kv_pages_needed_for((int)cand.prompt.size() + 2);
+                        if (res_pg > eng.kv_num_pages) {
                             next_r = std::move(pending.front());
                             pending.pop_front();
                             kv_impossible = true;
-                        } else if ((int)eng.kv_free_pages.size() < need_pg) {
+                        } else if (eng.kv_unreserved_pages() < res_pg || (int)eng.kv_free_pages.size() < prompt_pg) {
                             kv_wait = true;
                         }
                     }
@@ -4702,6 +4717,10 @@ int main(int argc, char** argv) {
                 slot_busy[free_sl] = true;
                 next_r.slot = free_sl;
                 next_r.cur_tok = eng.prefill_slot(free_sl, next_r.prompt, next_r.pos, next_r.pf_s);
+                if (eng.d_kv_page_table != nullptr) {
+                    int peak_toks = std::min(max_ctx_limit, (int)next_r.prompt.size() + next_r.max_new + 1);
+                    eng.slot_kv_reserved_pages[free_sl] = eng.kv_pages_needed_for(peak_toks);
+                }
                 next_r.gen_cnt = 1;
                 next_r.t_dec0 = std::chrono::high_resolution_clock::now();
                 printf("TOK %s %lld\n", next_r.id.c_str(), (long long)next_r.cur_tok);
