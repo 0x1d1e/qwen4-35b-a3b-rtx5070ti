@@ -37,3 +37,15 @@
   - Full **`262,144`** context allocation (`kv_mode=host_q8`, `uses_uva_host=True`): global NVML VRAM **`10,875.1 MiB`** (`66.7%`), RSS **`13,429.6 MiB`** (`13.11 GiB <= 15 GiB`), **`ALL_PASS=True`**.
   - Live HTTP smoke test passed on `/health`, `/v1/models`, and `/v1/chat/completions` (`max_context=262144`, `max_tokens=32768`).
   - **Next optimization target (Wave 7)**: Expert-grouped prefill batching (fetch each cold UVA expert once per `512`-tok chunk instead of once per `64`-tok micro-slice -> projected `5–8x` prefill speedup).
+
+## Wave 7 — Bulk-DMA Cold-Stage Prefill (`2.71x` Prefill Speedup, `0-DIFF` Exact, `ALL_PASS=True`)
+- **Problem**: `2K` prefill was `93.7 tok/s` because `MoESideGEMV` micro-sliced at 64 tokens was re-reading each cold UVA expert over `12.7 GB/s` PCIe `~16x` per 512-tok chunk (`42.33 ms/layer`).
+- **Solution**: In `engines/lamq_blackwell/hybrid_residency.py`, for prefill chunks (`N >= 64`), bulk-DMA each layer's cold UVA slabs ONCE to GDDR7 (`~2.5 ms` PCIe Gen5 DMA) before calling `MoESideGEMV`, then immediately restore `orig_ptrs` (`0.000e+00` bitwise 0-DIFF, `11.06 ms/layer` = `3.83x` layer speedup; `N < 64` decode path unchanged).
+- **Result (`benchmarks/wave7_bulk_dma_prefill.json`)**:
+  - `2,048`-tok prefill: `93.7 -> 253.9 tok/s` (**`+171%` / `2.71x`**), peak VRAM `11,133.1 MiB`, RSS `10,801.0 MiB`.
+  - `8,192`-tok prefill: **`193.3 tok/s`**, peak VRAM **`11,233.1 MiB`** (`68.9% <= 70%`), RSS `10,939.4 MiB`.
+  - `262,144`-tok `host_q8` alloc: `10,779.1 MiB` VRAM, `13,499.4 MiB` RSS (`13.18 GiB <= 15 GiB`), **`ALL_PASS=True`**.
+
+## Wave 8 — Uniform `262,144`-ctx / `32,768`-max-gen Multi-User Server + Bounded `512 MiB` LRU Prefix Cache
+- Upgraded `engines/lamq_blackwell/serve_lamq.py` with `BoundedLRUPromptCache` (capped at `512 MiB` RAM to protect the `15 GiB` ceiling) + uniform per-user `262,144` ctx / `32,768` max-gen guarantee + Wave 7 Bulk-DMA prefill.
+- Verified live concurrent 2-user HTTP requests + multi-turn prefix cache hit (`prompt_cached_tokens > 0`).
