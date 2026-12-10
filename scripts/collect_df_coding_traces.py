@@ -9,7 +9,7 @@ import subprocess
 from pathlib import Path
 from tokenizers import Tokenizer
 
-ROOT = "/home/kosal/qwen4-35b-a3b-rtx5070ti"
+ROOT = os.environ.get("QWEN4_ROOT", str(Path(__file__).resolve().parent.parent))
 TOK_PATH = f"{ROOT}/models/DFlash2/tokenizer-compat/tokenizer.json"
 
 # (max_new, prompt) — 50 diverse prompts strictly disjoint from bench_protocol_v2.py

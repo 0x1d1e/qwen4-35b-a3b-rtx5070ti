@@ -30,6 +30,9 @@
 - **Cross-request persistent `ConfidenceVerifyPolicy`**: 0-DIFF PASS, but carrying `gamma` and `lat_ms` across unrelated prompts poisoned subsequent prompts (`RUST_1K 130.1 → 120.2`, `CODE_1K 142.7 → 124.5`).
 - **`_MM_HINT_NTA` + inner-loop block-ahead prefetch in `cpu_cold_moe.hpp`**: Regressed `RUST_1K` (`130.1 → 127.7`) and broke 0-DIFF parity (`idx 137 / 184`).
 - **`QWEN4_PF_CHUNK > 512` (768/1024)**: `h_ple_emb_tmp` is sized for 512 tokens and larger chunks steal `~125` hot VRAM experts (`3078 → 2953`) from decode under `BW_VRAM_CAP_MB=10850`.
+- **`BW_MAPPED_SYNC=1` (`k_signal_stage_seq` + host `_mm_pause()` spin)**: 0-DIFF PASS, but regressed fixed-`B=8` `RUST_1K` (`112.1 → 109.1 tok/s`, `-2.7%`) due to per-layer `__threadfence_system()` + WDDM `cudaStreamQuery` spin overhead.
+- **`BW_UVA_HUGEPAGE=1` (`mmap` + `MADV_HUGEPAGE` + `cudaHostRegisterMapped`)**: 0-DIFF PASS, but regressed fixed-`B=8` `RUST_1K` (`112.1 → 111.0 tok/s`, `-1.0%`) vs native `cudaHostAllocMapped`.
+- **`M==3` 4-row AVX-VNNI microkernel (`cpu_dot_q4k_4rows_fixed<3>`)**: Regressed `RUST_1K` (`124.1 → 112.9 tok/s`, `B=8` `30.28 → 33.79 ms/step`) due to AVX2 YMM register spilling in the 12-accumulator inner Q4_K loop.
 
 ## Open Directions
 

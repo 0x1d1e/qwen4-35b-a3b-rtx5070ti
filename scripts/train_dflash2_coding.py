@@ -378,20 +378,52 @@ class DFlash2Model(nn.Module):
 # ============================================================================
 # Trace Dataset Loader (TRC1 & TRC2) & Evaluation
 # ============================================================================
-def load_traces(path: str) -> list[dict]:
-    traces = []
-    with open(path, "rb") as f:
-        while True:
-            hdr = f.read(8)
-            if not hdr:
+_MMAP_HANDLES: list = []
+
+
+def load_traces(path_spec: str) -> list[dict]:
+    """Zero-copy mmap TRC1/TRC2 trace loader supporting single files, comma lists, or globs.
+
+    Keeps host RAM near O(1) even for 2M+ token (46+ GiB) distillation datasets.
+    """
+    import glob as _glob
+    import mmap as _mmap
+
+    paths: list[str] = []
+    for part in str(path_spec).split(","):
+        part = part.strip()
+        if not part:
+            continue
+        matched = sorted(_glob.glob(part))
+        paths.extend(matched if matched else [part])
+
+    traces: list[dict] = []
+    for path in paths:
+        f = open(path, "rb")
+        fsize = os.fstat(f.fileno()).st_size
+        if fsize == 0:
+            f.close()
+            continue
+        mm = _mmap.mmap(f.fileno(), 0, access=_mmap.ACCESS_READ)
+        _MMAP_HANDLES.append((f, mm))
+        off = 0
+        while off + 8 <= fsize:
+            magic, n = struct.unpack_from("<II", mm, off)
+            off += 8
+            assert magic in (TRACE_MAGIC_V1, TRACE_MAGIC_V2), f"Bad trace magic {hex(magic)} in {path}"
+            ids_bytes = n * 4
+            taps_bytes = n * 10240 * 2
+            fh_bytes = (n * HIDDEN_SIZE * 2) if magic == TRACE_MAGIC_V2 else 0
+            if off + ids_bytes + taps_bytes + fh_bytes > fsize:
                 break
-            magic, n = struct.unpack("<II", hdr)
-            assert magic in (TRACE_MAGIC_V1, TRACE_MAGIC_V2), f"Bad trace magic {hex(magic)}"
-            ids = np.frombuffer(f.read(n * 4), dtype=np.int32).copy()
-            taps_u16 = np.frombuffer(f.read(n * 10240 * 2), dtype=np.uint16).reshape(n, 10240).copy()
+            ids = np.frombuffer(mm, dtype=np.int32, count=n, offset=off)
+            off += ids_bytes
+            taps_u16 = np.frombuffer(mm, dtype=np.uint16, count=n * 10240, offset=off).reshape(n, 10240)
+            off += taps_bytes
             final_h_u16 = None
             if magic == TRACE_MAGIC_V2:
-                final_h_u16 = np.frombuffer(f.read(n * HIDDEN_SIZE * 2), dtype=np.uint16).reshape(n, HIDDEN_SIZE).copy()
+                final_h_u16 = np.frombuffer(mm, dtype=np.uint16, count=n * HIDDEN_SIZE, offset=off).reshape(n, HIDDEN_SIZE)
+                off += fh_bytes
             if n >= 32:
                 traces.append({"n": n, "ids": ids, "taps_u16": taps_u16, "final_h_u16": final_h_u16})
     return traces
@@ -410,7 +442,7 @@ def verify_teacher_final_h(tr: dict, lm_head_w: torch.Tensor, device: str) -> fl
     # Check generated tail (last 200 tokens where prompt ended and greedy generation ran)
     n = tr["n"]
     s = max(64, n - 200)
-    fh = torch.from_numpy(tr["final_h_u16"][s : n - 1]).view(torch.bfloat16).to(device)
+    fh = torch.from_numpy(np.array(tr["final_h_u16"][s : n - 1], copy=True)).view(torch.bfloat16).to(device)
     logits = F.linear(fh, lm_head_w)
     preds = logits.argmax(dim=-1).cpu().numpy()
     tgts = tr["ids"][s + 1 : n]
@@ -439,7 +471,7 @@ def evaluate_model(
         if n < 24:
             continue
         ids = tr["ids"]
-        taps_t = torch.from_numpy(tr["taps_u16"]).view(torch.bfloat16)
+        taps_t = torch.from_numpy(np.array(tr["taps_u16"], copy=True)).view(torch.bfloat16)
         anchors = list(range(16, n - 8, stride))
         for i in range(0, len(anchors), 32):
             sub = anchors[i : i + 32]
@@ -600,7 +632,7 @@ def main():
         anchors = rng.integers(lo_t, hi_t, size=args.blocks_per_step)
         t_max = int(anchors.max())
 
-        taps_sub = torch.from_numpy(taps_u16[win_start:t_max]).view(torch.bfloat16).to(device)
+        taps_sub = torch.from_numpy(np.array(taps_u16[win_start:t_max], copy=True)).view(torch.bfloat16).to(device)
         ctx_pos = torch.arange(win_start, t_max, dtype=torch.int64, device=device)
         ctx_lens = torch.tensor([int(t) - win_start for t in anchors], dtype=torch.int64, device=device)
         abs_pos = torch.tensor([int(t) for t in anchors], dtype=torch.int64, device=device)
