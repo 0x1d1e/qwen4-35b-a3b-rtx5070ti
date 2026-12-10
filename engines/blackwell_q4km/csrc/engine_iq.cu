@@ -561,6 +561,11 @@ struct Qwen4IQEngine {
     cudaGraphExec_t g_l_pre[8][NUM_LAYERS]{};
     cudaGraphExec_t g_l_moe[4][NUM_LAYERS]{};
     bool layer_graphs_captured = false;
+    // Wave 114: Lazy-cached per-layer CUDA graphs for multi-slot continuous batching!
+    cudaGraphExec_t g_mb_pre[NUM_LAYERS]{};
+    cudaGraphExec_t g_mb_moe[NUM_LAYERS]{};
+    int  g_mb_captured_B = 0;
+    bool use_batch_graphs = true;
     bw_contract::MemoryBudgetContract budget_contract;
     bw_contract::SpeculativeStateGuard spec_guard;
     bw_contract::ColdSchedulePolicy cold_sched_policy;
@@ -829,6 +834,7 @@ struct Qwen4IQEngine {
         if (const char* e = std::getenv("BW_COLD_SCHED_LPT")) cold_sched_policy.enabled = (atoi(e) != 0);
         if (const char* e = std::getenv("BW_DECODE_PLE_OVERLAP")) use_decode_ple_overlap = (atoi(e) != 0);
         if (const char* e = std::getenv("BW_PREFILL_PLE_PIPE"))   use_prefill_ple_pipe   = (atoi(e) != 0);
+        if (const char* e = std::getenv("BW_BATCH_GRAPHS"))       use_batch_graphs       = (atoi(e) != 0);
         if (const char* e = std::getenv("BW_GPU_COLD_PCT")) { int v = atoi(e); if (v >= 0 && v <= 100) gpu_cold_pct = v; }
         int env_vram_cap = 0; if (const char* ev = std::getenv("BW_VRAM_CAP_MB")) env_vram_cap = atoi(ev);
         nvme_cold_pct = (ram_cap_mb <= 15360 && env_vram_cap < 10400) ? 13 : 0;
@@ -2735,6 +2741,40 @@ struct Qwen4IQEngine {
         }
     }
 
+    void ensure_batch_layer_graphs(int B) {
+        if (g_mb_captured_B == B) return;
+        CUDA_CHECK(cudaStreamSynchronize(stream));
+        for (int l = 0; l < NUM_LAYERS; ++l) {
+            if (g_mb_pre[l]) { cudaGraphExecDestroy(g_mb_pre[l]); g_mb_pre[l] = nullptr; }
+            if (g_mb_moe[l]) { cudaGraphExecDestroy(g_mb_moe[l]); g_mb_moe[l] = nullptr; }
+        }
+        g_mb_captured_B = 0;
+        in_graph_capture = true;
+        auto cap = [&](auto fn) -> cudaGraphExec_t {
+            cudaGraph_t gr = nullptr;
+            cudaGraphExec_t ex = nullptr;
+            CUDA_CHECK(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal));
+            fn();
+            CUDA_CHECK(cudaStreamEndCapture(stream, &gr));
+            CUDA_CHECK(cudaGraphInstantiate(&ex, gr, nullptr, nullptr, 0));
+            CUDA_CHECK(cudaGraphDestroy(gr));
+            return ex;
+        };
+        for (int l = 0; l < NUM_LAYERS; ++l) {
+            if (layers[l].gu_type != GGML_TYPE_Q4_K || layers[l].dn_type != GGML_TYPE_Q4_K) continue;
+            g_mb_pre[l] = cap([&, l, B]() {
+                double dummy_pt0 = 0.0;
+                run_layer_pre_canonical(l, B, false, false, true, true, nullptr, 0, true, true, true, false, dummy_pt0);
+            });
+            g_mb_moe[l] = cap([&, l, B]() {
+                bool dummy_busy = false;
+                run_layer_moe_canonical(l, B, true, true, true, false, dummy_busy);
+            });
+        }
+        in_graph_capture = false;
+        g_mb_captured_B = B;
+    }
+
     void forward_target_body(int B, bool is_verify, bool use_sparse, const int* pos_ptr, int pos_imm, bool run_lm_head, bool is_multi_slot = false, const __nv_bfloat16* precomp_embed = nullptr, const __nv_bfloat16* precomp_ple = nullptr, cudaEvent_t ev_h2d_done = nullptr) {
         // Exact verify path (is_verify || B <= 64) guarantees 100% 0-DIFF across T=1, 8, 16, 32, 64, 128!
         // Prefill path (!is_verify && B > 64) uses 114-TFLOPS FP16-TC cuBLAS + Chunk-64 WY + 64-tok INT8-TC MoE!
@@ -2780,6 +2820,12 @@ struct Qwen4IQEngine {
         bool do_stage_prefill = (!exact_path || (B > 16 && exp_direct_fd >= 0)) && use_async_pf_stage && d_exp_stage != nullptr;
         if (do_stage_prefill && stage_cache_active) {
             evict_stage_decode_cache();
+        }
+        bool batch_lg_ready = (use_batch_graphs && is_multi_slot && max_slots > 1 && B >= 1 && B <= 16
+                               && use_cpu_cold_moe && !in_graph_capture && !do_prof
+                               && vram_experts < total_experts);
+        if (batch_lg_ready) {
+            ensure_batch_layer_graphs(B);
         }
         bool ple_computed_l0 = false;
         bool stage_busy = false;
@@ -2857,6 +2903,7 @@ struct Qwen4IQEngine {
             bool do_cpu_cold_lg = (layer_graphs_captured && lg_mb >= 0 && use_cpu_cold_moe && !in_graph_capture && !do_prof
                                    && !is_multi_slot && cur_kv_base == 0 && pos_ptr == d_pos
                                    && vram_experts < total_experts && lw.gu_type == GGML_TYPE_Q4_K && lw.dn_type == GGML_TYPE_Q4_K);
+            bool do_batch_lg = (batch_lg_ready && g_mb_pre[l] != nullptr && g_mb_moe[l] != nullptr);
             bool do_cpu_cold = false;
             if (do_cpu_cold_lg) {
                 do_cpu_cold = true;
@@ -2865,6 +2912,12 @@ struct Qwen4IQEngine {
                 CUDA_CHECK(cudaGraphLaunch(g_l_pre[gm][l], stream));
                 CUDA_CHECK(cudaEventRecord(ev_stage_done, stream));
                 CUDA_CHECK(cudaGraphLaunch(g_l_moe[mb][l], stream));
+
+            } else if (do_batch_lg) {
+                do_cpu_cold = true;
+                CUDA_CHECK(cudaGraphLaunch(g_mb_pre[l], stream));
+                CUDA_CHECK(cudaEventRecord(ev_stage_done, stream));
+                CUDA_CHECK(cudaGraphLaunch(g_mb_moe[l], stream));
 
             } else {
                 do_cpu_cold = (use_cpu_cold_moe && !in_graph_capture && exact_path && B <= 16
@@ -2882,7 +2935,7 @@ struct Qwen4IQEngine {
             if (do_prof && !do_cpu_cold) { CUDA_CHECK(cudaStreamSynchronize(stream)); double t = now_sec(); prof_gpu_moe_ms += (t - pt0) * 1e3; pt0 = t; }
             uint64_t cold_mask_lo = 0, cold_mask_hi = 0;
             if (do_cpu_cold) {
-                if (do_cpu_cold_lg) {
+                if (do_cpu_cold_lg || do_batch_lg) {
                     CUDA_CHECK(cudaEventSynchronize(ev_stage_done));
                 } else {
                     CUDA_CHECK(cudaStreamSynchronize(exp_copy_stream));
