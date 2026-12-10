@@ -678,6 +678,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--backend", choices=["blackwell", "llama"], default="blackwell")
     ap.add_argument("--mode", default="dflash2")
+    ap.add_argument("--dflash", default=f"{ROOT}/models/DFlash2/dflash2_q4.q4iq", help="Path to DFlash2 .q4iq drafter")
     ap.add_argument("--vram-cap-mb", type=int, default=10850, help="VRAM cap in MiB (default 10850 <= 70%% global peak)")
     ap.add_argument("--ram-cap-mb", type=int, default=15360, help="Hard host RAM cap in MiB (<= 15360 / 15 GiB)")
     ap.add_argument("--cpu-threads", type=int, default=12, help="Max CPU threads (strict cap <= 12)")
@@ -723,7 +724,7 @@ def main():
             f"{ROOT}/engines/blackwell_q4km/blackwell_q4km",
             "--model", f"{ROOT}/models/Qwen4-35B-A3B-Cyber-Q4_K_M/cyber_q4km.q4iq",
             "--ple-gguf", f"{ROOT}/models/Qwen4-35B-A3B-Cyber-Q4_K_M/Qwen4-35B-A3B-Cyber-Q4_K_M.gguf",
-            "--dflash", f"{ROOT}/models/DFlash2/dflash2_q4.q4iq",
+            "--dflash", args.dflash,
             "--expert-profile", f"{ROOT}/engines/blackwell_q4km/profiles/expert_profile_q4ep.bin",
             "--max-seq", "131072", "--kv", "int4", "--serve-stdin",
         ]

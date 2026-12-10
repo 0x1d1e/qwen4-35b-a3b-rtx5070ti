@@ -379,6 +379,7 @@ struct Qwen4IQEngine {
     // Wave 66: Built-in per-layer critical-path profiler (BW_PROFILE_LAYERS=1)
     bool     profile_layers = false;
     FILE*    route_trace_fp = nullptr;
+    FILE*    df_trace_fp    = nullptr;
     uint32_t route_trace_step = 0;
     bool     profile_roofline = false;
     uint64_t prof_steps = 0;
@@ -3334,12 +3335,21 @@ struct Qwen4IQEngine {
         reset_state();
         int N = (int)ids.size();
         int df_win_start = std::max(0, N - DF_SLIDING_WIN);
+        std::vector<uint16_t> df_taps_host;
+        if (df_trace_fp && has_dflash) {
+            df_taps_host.resize((size_t)N * 10240);
+        }
         for (int p = 0; p < N; p += pf_chunk) {
             int B = std::min(pf_chunk, N - p);
             bool is_last = (p + B == N);
             bool sparse  = (p + B > 2051);
             CUDA_CHECK(cudaMemcpyAsync(d_tok_ids, ids.data() + p, B * sizeof(int64_t), cudaMemcpyHostToDevice, stream));
             forward_target_body(B, false, sparse, nullptr, p, is_last);
+            if (df_trace_fp && has_dflash) {
+                CUDA_CHECK(cudaMemcpyAsync(df_taps_host.data() + (size_t)p * 10240, d_df_taps,
+                                           (size_t)B * 10240 * sizeof(uint16_t), cudaMemcpyDeviceToHost, stream));
+                CUDA_CHECK(cudaStreamSynchronize(stream));
+            }
             if (has_dflash && p + B > df_win_start) {
                 int skip = std::max(0, df_win_start - p);
                 if (skip == 0) {
@@ -3354,6 +3364,15 @@ struct Qwen4IQEngine {
         int64_t next_tok = 0;
         CUDA_CHECK(cudaMemcpyAsync(&next_tok, d_out_ids, sizeof(int64_t), cudaMemcpyDeviceToHost, stream));
         CUDA_CHECK(cudaStreamSynchronize(stream));
+        if (df_trace_fp && has_dflash && N > 0) {
+            uint32_t hdr[2] = {0x54524331u, (uint32_t)N};
+            std::vector<int32_t> t32(N);
+            for (int i = 0; i < N; ++i) t32[i] = (int32_t)ids[i];
+            fwrite(hdr, sizeof(uint32_t), 2, df_trace_fp);
+            fwrite(t32.data(), sizeof(int32_t), N, df_trace_fp);
+            fwrite(df_taps_host.data(), sizeof(uint16_t), (size_t)N * 10240, df_trace_fp);
+            fflush(df_trace_fp);
+        }
         populate_stage_decode_cache();
         return next_tok;
     }
@@ -3822,6 +3841,7 @@ int main(int argc, char** argv) {
     std::string cvec_path    = "";
     std::string exp_prof     = "";
     std::string dump_prof    = "";
+    std::string dump_df_tr   = "";
     std::string mode         = "both";
     std::string ids_str      = "151644,872,198,9707,151645,198,151644,77091,198";
     std::string ids_list_str = "";
@@ -3847,6 +3867,7 @@ int main(int argc, char** argv) {
         else if (a == "--cvec-scale")      cvec_scale   = std::stof(next());
         else if (a == "--expert-profile")  exp_prof     = next();
         else if (a == "--dump-expert-profile") dump_prof = next();
+        else if (a == "--dump-df-traces")      dump_df_tr = next();
         else if (a == "--profile-step")    profile_step = true;
         else if (a == "--no-wy")           no_wy        = true;
         else if (a == "--serve-stdin")     serve_stdin  = true;
@@ -3880,6 +3901,7 @@ int main(int argc, char** argv) {
     eng.disable_wy = no_wy;
     eng.init(model_path, ple_path, dflash_path, cvec_path, exp_prof, max_seq, kv_mode, vram_res, force_vram, cvec_scale);
     if (!dump_prof.empty() || (eng.use_dynamic_residency && eng.vram_experts < eng.total_experts)) eng.enable_expert_profiler();
+    if (!dump_df_tr.empty()) { eng.df_trace_fp = fopen(dump_df_tr.c_str(), "wb"); if (!eng.df_trace_fp) { fprintf(stderr, "Cannot open %s\n", dump_df_tr.c_str()); return 1; } }
     if (profile_step) eng.profile_step_latency();
 
     auto stop_ids = parse_i64_csv(stop_str);
