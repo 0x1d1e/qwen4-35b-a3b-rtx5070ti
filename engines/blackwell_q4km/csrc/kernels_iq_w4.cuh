@@ -1664,7 +1664,8 @@ __global__ void __launch_bounds__(128) k_qsa_gqa8_f16tc_iq(
     float* __restrict__ part_O,
     float* __restrict__ part_m,
     float* __restrict__ part_l,
-    const int* __restrict__ d_base_pos, int base_pos_imm, int n_splits
+    const int* __restrict__ d_base_pos, int base_pos_imm, int n_splits,
+    const int* __restrict__ slot_page_table = nullptr
 ) {
     int b  = blockIdx.x;
     int kh = blockIdx.y;
@@ -1723,7 +1724,10 @@ __global__ void __launch_bounds__(128) k_qsa_gqa8_f16tc_iq(
                     else pos = tail_start + (idx - n_grp_items * 4);
                 } else pos = idx;
             }
-            s_pos[tid] = (pos >= 0 && pos < valid_len) ? pos : -1;
+            int phys_pos = (pos >= 0 && pos < valid_len)
+                ? ((slot_page_table != nullptr) ? ((slot_page_table[pos >> 8] << 8) | (pos & 255)) : pos)
+                : -1;
+            s_pos[tid] = phys_pos;
         }
         __syncthreads();
 

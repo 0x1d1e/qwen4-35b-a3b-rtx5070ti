@@ -334,10 +334,18 @@ struct Qwen4IQEngine {
     int*         h_cold_dst_idx  = nullptr; // [16 * 8]
     int*         d_cold_dst_idx  = nullptr; // [16 * 8]
 
-    // Wave 62: Multi-user continuous batching slots
+    // Wave 62 + Wave 115: Multi-user continuous batching slots + Dynamic Paged KV Pool
+    static constexpr int KV_PAGE_TOKENS = 256;
     int max_slots = 1;
     int slot_max_seq = 131072;
     int cur_kv_base = 0;
+    bool use_paged_kv = true;
+    int kv_num_pages = 0;
+    int cur_paged_slot = -1;
+    int* d_kv_page_table = nullptr; // [max_slots * kv_num_pages]
+    std::vector<int> h_kv_page_table;
+    std::vector<int> kv_free_pages;
+    std::vector<int> slot_kv_pages[16];
     int64_t*       d_ple_prev_all = nullptr;
     __nv_bfloat16* d_ple_conv_state_all = nullptr;
     float*         d_gdn_state_all[30]{};
@@ -562,9 +570,12 @@ struct Qwen4IQEngine {
     cudaGraphExec_t g_l_moe[4][NUM_LAYERS]{};
     bool layer_graphs_captured = false;
     // Wave 114: Lazy-cached per-layer CUDA graphs for multi-slot continuous batching!
-    cudaGraphExec_t g_mb_pre[NUM_LAYERS]{};
-    cudaGraphExec_t g_mb_moe[NUM_LAYERS]{};
-    int  g_mb_captured_B = 0;
+    static constexpr int MAX_MB_B = 16;
+    cudaGraphExec_t g_mb_pre_cache[MAX_MB_B + 1][NUM_LAYERS]{};
+    cudaGraphExec_t g_mb_moe_cache[MAX_MB_B + 1][NUM_LAYERS]{};
+    bool g_mb_cached[MAX_MB_B + 1]{};
+    std::vector<int> g_mb_lru;
+    int  mb_graph_cache_max = 8;
     bool use_batch_graphs = true;
     bw_contract::MemoryBudgetContract budget_contract;
     bw_contract::SpeculativeStateGuard spec_guard;
@@ -835,6 +846,10 @@ struct Qwen4IQEngine {
         if (const char* e = std::getenv("BW_DECODE_PLE_OVERLAP")) use_decode_ple_overlap = (atoi(e) != 0);
         if (const char* e = std::getenv("BW_PREFILL_PLE_PIPE"))   use_prefill_ple_pipe   = (atoi(e) != 0);
         if (const char* e = std::getenv("BW_BATCH_GRAPHS"))       use_batch_graphs       = (atoi(e) != 0);
+        if (const char* e = std::getenv("BW_PAGED_KV"))           use_paged_kv           = (atoi(e) != 0);
+        if (const char* e = std::getenv("BW_BATCH_GRAPH_CACHE_MAX")) {
+            mb_graph_cache_max = std::max(1, std::min(MAX_MB_B, atoi(e)));
+        }
         if (const char* e = std::getenv("BW_GPU_COLD_PCT")) { int v = atoi(e); if (v >= 0 && v <= 100) gpu_cold_pct = v; }
         int env_vram_cap = 0; if (const char* ev = std::getenv("BW_VRAM_CAP_MB")) env_vram_cap = atoi(ev);
         nvme_cold_pct = (ram_cap_mb <= 15360 && env_vram_cap < 10400) ? 13 : 0;
@@ -1530,6 +1545,11 @@ struct Qwen4IQEngine {
 
     void allocate_states_and_scratch(bool enable_wy) {
         slot_max_seq = (max_slots > 1) ? ((max_seq / max_slots) & ~15) : max_seq;
+        kv_num_pages = max_seq / KV_PAGE_TOKENS;
+        if (max_slots > 1 && use_paged_kv && kv_num_pages > 0) {
+            CUDA_CHECK(cudaMalloc(&d_kv_page_table, (size_t)max_slots * kv_num_pages * sizeof(int)));
+            init_kv_page_pool();
+        }
         CUDA_CHECK(cudaMalloc(&d_ple_prev_all, (size_t)max_slots * 2 * sizeof(int64_t)));
         CUDA_CHECK(cudaMalloc(&d_ple_conv_state_all, (size_t)max_slots * 9 * HC_DIM * sizeof(__nv_bfloat16)));
         d_ple_prev = d_ple_prev_all;
@@ -1742,7 +1762,66 @@ struct Qwen4IQEngine {
         cur_kv_base = slot * slot_max_seq;
     }
 
+    void init_kv_page_pool() {
+        h_kv_page_table.assign((size_t)max_slots * kv_num_pages, -1);
+        kv_free_pages.clear();
+        kv_free_pages.reserve(kv_num_pages);
+        // Push in descending order so pop_back() hands out lowest physical pages first (contiguous for solo user!)
+        for (int p = kv_num_pages - 1; p >= 0; --p) kv_free_pages.push_back(p);
+        for (int s = 0; s < 16; ++s) slot_kv_pages[s].clear();
+        if (d_kv_page_table) {
+            CUDA_CHECK(cudaMemcpy(d_kv_page_table, h_kv_page_table.data(),
+                                  h_kv_page_table.size() * sizeof(int), cudaMemcpyHostToDevice));
+        }
+    }
+
+    int kv_free_tokens() const {
+        return (int)kv_free_pages.size() * KV_PAGE_TOKENS;
+    }
+
+    int kv_pages_needed_for(int tokens) const {
+        return (tokens <= 0) ? 0 : ((tokens + KV_PAGE_TOKENS - 1) / KV_PAGE_TOKENS);
+    }
+
+    bool ensure_slot_kv_pages(int slot, int needed_tokens) {
+        if (!d_kv_page_table || slot < 0 || slot >= max_slots) return true;
+        int need = kv_pages_needed_for(needed_tokens);
+        if (need > kv_num_pages) return false;
+        auto& owned = slot_kv_pages[slot];
+        int old_n = (int)owned.size();
+        if (old_n >= need) return true;
+        int add = need - old_n;
+        if ((int)kv_free_pages.size() < add) return false;
+        for (int k = 0; k < add; ++k) {
+            int p = kv_free_pages.back();
+            kv_free_pages.pop_back();
+            int logical_pg = (int)owned.size();
+            owned.push_back(p);
+            h_kv_page_table[(size_t)slot * kv_num_pages + logical_pg] = p;
+        }
+        CUDA_CHECK(cudaMemcpyAsync(
+            d_kv_page_table + (size_t)slot * kv_num_pages + old_n,
+            h_kv_page_table.data() + (size_t)slot * kv_num_pages + old_n,
+            (size_t)add * sizeof(int), cudaMemcpyHostToDevice, stream));
+        return true;
+    }
+
+    void release_slot_kv_pages(int slot) {
+        if (!d_kv_page_table || slot < 0 || slot >= max_slots) return;
+        auto& owned = slot_kv_pages[slot];
+        if (owned.empty()) return;
+        // Return pages in reverse so lowest page indices stay near the top of kv_free_pages
+        for (int i = (int)owned.size() - 1; i >= 0; --i) {
+            kv_free_pages.push_back(owned[i]);
+            h_kv_page_table[(size_t)slot * kv_num_pages + i] = -1;
+        }
+        owned.clear();
+        // Keep lowest free page at back() so solo/new users get contiguous low pages
+        std::sort(kv_free_pages.begin(), kv_free_pages.end(), std::greater<int>());
+    }
+
     void reset_slot(int slot) {
+        release_slot_kv_pages(slot);
         bind_slot(slot);
         int64_t eos2[2] = {PLE_EOS_ID, PLE_EOS_ID};
         CUDA_CHECK(cudaMemcpyAsync(d_ple_prev, eos2, sizeof(eos2), cudaMemcpyHostToDevice, stream));
@@ -1759,6 +1838,14 @@ struct Qwen4IQEngine {
         reset_slot(slot);
         auto t0 = std::chrono::high_resolution_clock::now();
         int n = (int)prompt_ids.size();
+        if (d_kv_page_table != nullptr) {
+            if (!ensure_slot_kv_pages(slot, n + 1)) {
+                fprintf(stderr, "[FATAL] Paged KV pool exhausted during prefill_slot(slot=%d, n=%d, free=%d)\n",
+                        slot, n, kv_free_tokens());
+                exit(1);
+            }
+            cur_paged_slot = slot;
+        }
         int pos = 0;
         bool do_pf_pipe = (use_prefill_ple_pipe && (embed_on_demand || ple_on_demand) && pf_chunk <= 512 && n > 0);
         __nv_bfloat16* emb_bufs[2] = {h_embed_hyper_tmp, h_embed_hyper_pf_alt};
@@ -1814,13 +1901,23 @@ struct Qwen4IQEngine {
         pf_sec = std::chrono::duration<double>(t1 - t0).count();
         out_pos = pos;
         cur_kv_base = 0;
+        cur_paged_slot = -1;
         return first_tok;
     }
 
     // Lockstep Continuous Batched Decode for B (1..max_slots) concurrent users!
     void forward_batch_decode(int B, const int* h_slots, const int64_t* h_toks, const int* h_pos, int64_t* h_out_toks) {
         int h_kv_base[16];
-        for (int b = 0; b < B; ++b) h_kv_base[b] = h_slots[b] * slot_max_seq;
+        for (int b = 0; b < B; ++b) {
+            h_kv_base[b] = h_slots[b] * slot_max_seq;
+            if (d_kv_page_table != nullptr) {
+                if (!ensure_slot_kv_pages(h_slots[b], h_pos[b] + 1)) {
+                    fprintf(stderr, "[FATAL] Paged KV pool exhausted in forward_batch_decode(slot=%d, pos=%d)\n",
+                            h_slots[b], h_pos[b]);
+                    exit(1);
+                }
+            }
+        }
         CUDA_CHECK(cudaMemcpyAsync(d_tok_ids,       h_toks,    (size_t)B * sizeof(int64_t), cudaMemcpyHostToDevice, stream));
         CUDA_CHECK(cudaMemcpyAsync(d_batch_slots,   h_slots,   (size_t)B * sizeof(int),     cudaMemcpyHostToDevice, stream));
         CUDA_CHECK(cudaMemcpyAsync(d_batch_pos,     h_pos,     (size_t)B * sizeof(int),     cudaMemcpyHostToDevice, stream));
@@ -2525,6 +2622,20 @@ struct Qwen4IQEngine {
             matmul_iq(lw.attn_v,      d_mixed, need_dense_q8 ? d_q8_2048 : nullptr, d_v_raw, B, false, false, exact_path);
             matmul_iq(lw.attn_idx_qk, d_mixed, need_dense_q8 ? d_q8_2048 : nullptr, d_idx_qk, B, false, false, exact_path);
 
+            const int* kv_pt_arg = nullptr;
+            int kv_pt_stride = 0;
+            const int* kv_pt_slots = nullptr;
+            if (d_kv_page_table != nullptr) {
+                if (is_multi_slot) {
+                    kv_pt_arg = d_kv_page_table;
+                    kv_pt_stride = kv_num_pages;
+                    kv_pt_slots = d_batch_slots;
+                } else if (cur_paged_slot >= 0) {
+                    kv_pt_arg = d_kv_page_table + (size_t)cur_paged_slot * kv_num_pages;
+                    kv_pt_stride = kv_num_pages;
+                    kv_pt_slots = nullptr;
+                }
+            }
             k_qsa_qkv_rope_store_kv_iq<<<dim3(B, 25), 256, 0, stream>>>(
                 d_q_raw, d_k_raw, d_v_raw, d_idx_qk,
                 lw.attn_q_norm, lw.attn_k_norm, lw.attn_idx_qn, lw.attn_idx_kn,
@@ -2535,8 +2646,9 @@ struct Qwen4IQEngine {
                 pos_ptr, pos_imm, kv_mode,
                 is_multi_slot ? d_batch_pos : nullptr,
                 is_multi_slot ? d_batch_kv_base : nullptr,
-                is_multi_slot ? 0 : cur_kv_base);
-            if (!is_verify && !is_multi_slot && cur_kv_base == 0) {
+                is_multi_slot ? 0 : cur_kv_base,
+                kv_pt_arg, kv_pt_stride, kv_pt_slots);
+            if (!is_verify && !is_multi_slot && cur_kv_base == 0 && kv_pt_arg == nullptr) {
                 k_qsa_idx_tail_commit<<<1, 128, 0, stream>>>(
                     d_idx_tail[qi], d_idx_qk, 640, 512, pos_ptr, pos_imm, B);
             }
@@ -2568,19 +2680,19 @@ struct Qwen4IQEngine {
             }
 
             int n_splits = (is_verify || B == 1) ? 16 : 1;
-            if (!is_verify && B >= 64 && !is_multi_slot && cur_kv_base == 0) {
+            if (!is_verify && B >= 64 && !is_multi_slot && (cur_kv_base == 0 || kv_pt_arg != nullptr)) {
                 if (kv_mode == 0) {
                     k_qsa_gqa8_f16tc_iq<0><<<dim3(B, 2, n_splits), 128, 0, stream>>>(
                         d_q_rot, d_k_cache[qi], d_v_cache[qi], nullptr, nullptr, topk_arg,
-                        d_part_O, d_part_m, d_part_l, pos_ptr, pos_imm, n_splits);
+                        d_part_O, d_part_m, d_part_l, pos_ptr, pos_imm, n_splits, kv_pt_arg);
                 } else if (kv_mode == 1) {
                     k_qsa_gqa8_f16tc_iq<1><<<dim3(B, 2, n_splits), 128, 0, stream>>>(
                         d_q_rot, d_k_cache[qi], d_v_cache[qi], d_k_scales[qi], d_v_scales[qi], topk_arg,
-                        d_part_O, d_part_m, d_part_l, pos_ptr, pos_imm, n_splits);
+                        d_part_O, d_part_m, d_part_l, pos_ptr, pos_imm, n_splits, kv_pt_arg);
                 } else {
                     k_qsa_gqa8_f16tc_iq<2><<<dim3(B, 2, n_splits), 128, 0, stream>>>(
                         d_q_rot, d_k_cache[qi], d_v_cache[qi], d_k_scales[qi], d_v_scales[qi], topk_arg,
-                        d_part_O, d_part_m, d_part_l, pos_ptr, pos_imm, n_splits);
+                        d_part_O, d_part_m, d_part_l, pos_ptr, pos_imm, n_splits, kv_pt_arg);
                 }
             } else {
                 if (kv_mode == 0) {
@@ -2589,21 +2701,24 @@ struct Qwen4IQEngine {
                         d_part_O, d_part_m, d_part_l, pos_ptr, pos_imm, n_splits,
                         is_multi_slot ? d_batch_pos : nullptr,
                         is_multi_slot ? d_batch_kv_base : nullptr,
-                        is_multi_slot ? 0 : cur_kv_base);
+                        is_multi_slot ? 0 : cur_kv_base,
+                        kv_pt_arg, kv_pt_stride, kv_pt_slots);
                 } else if (kv_mode == 1) {
                     k_qsa_splitkv_gqa8_iq<1><<<dim3(B, 2, n_splits), 256, 0, stream>>>(
                         d_q_rot, d_k_cache[qi], d_v_cache[qi], d_k_scales[qi], d_v_scales[qi], topk_arg,
                         d_part_O, d_part_m, d_part_l, pos_ptr, pos_imm, n_splits,
                         is_multi_slot ? d_batch_pos : nullptr,
                         is_multi_slot ? d_batch_kv_base : nullptr,
-                        is_multi_slot ? 0 : cur_kv_base);
+                        is_multi_slot ? 0 : cur_kv_base,
+                        kv_pt_arg, kv_pt_stride, kv_pt_slots);
                 } else {
                     k_qsa_splitkv_gqa8_iq<2><<<dim3(B, 2, n_splits), 256, 0, stream>>>(
                         d_q_rot, d_k_cache[qi], d_v_cache[qi], d_k_scales[qi], d_v_scales[qi], topk_arg,
                         d_part_O, d_part_m, d_part_l, pos_ptr, pos_imm, n_splits,
                         is_multi_slot ? d_batch_pos : nullptr,
                         is_multi_slot ? d_batch_kv_base : nullptr,
-                        is_multi_slot ? 0 : cur_kv_base);
+                        is_multi_slot ? 0 : cur_kv_base,
+                        kv_pt_arg, kv_pt_stride, kv_pt_slots);
                 }
             }
             k_qsa_splitkv_stage2_gate_q8<<<dim3(B, 16), 256, 0, stream>>>(
@@ -2742,13 +2857,25 @@ struct Qwen4IQEngine {
     }
 
     void ensure_batch_layer_graphs(int B) {
-        if (g_mb_captured_B == B) return;
-        CUDA_CHECK(cudaStreamSynchronize(stream));
-        for (int l = 0; l < NUM_LAYERS; ++l) {
-            if (g_mb_pre[l]) { cudaGraphExecDestroy(g_mb_pre[l]); g_mb_pre[l] = nullptr; }
-            if (g_mb_moe[l]) { cudaGraphExecDestroy(g_mb_moe[l]); g_mb_moe[l] = nullptr; }
+        if (B < 1 || B > MAX_MB_B) return;
+        if (g_mb_cached[B]) {
+            auto it = std::find(g_mb_lru.begin(), g_mb_lru.end(), B);
+            if (it != g_mb_lru.end()) {
+                g_mb_lru.erase(it);
+                g_mb_lru.push_back(B);
+            }
+            return;
         }
-        g_mb_captured_B = 0;
+        CUDA_CHECK(cudaStreamSynchronize(stream));
+        while ((int)g_mb_lru.size() >= mb_graph_cache_max) {
+            int ev = g_mb_lru.front();
+            g_mb_lru.erase(g_mb_lru.begin());
+            for (int l = 0; l < NUM_LAYERS; ++l) {
+                if (g_mb_pre_cache[ev][l]) { cudaGraphExecDestroy(g_mb_pre_cache[ev][l]); g_mb_pre_cache[ev][l] = nullptr; }
+                if (g_mb_moe_cache[ev][l]) { cudaGraphExecDestroy(g_mb_moe_cache[ev][l]); g_mb_moe_cache[ev][l] = nullptr; }
+            }
+            g_mb_cached[ev] = false;
+        }
         in_graph_capture = true;
         auto cap = [&](auto fn) -> cudaGraphExec_t {
             cudaGraph_t gr = nullptr;
@@ -2762,17 +2889,18 @@ struct Qwen4IQEngine {
         };
         for (int l = 0; l < NUM_LAYERS; ++l) {
             if (layers[l].gu_type != GGML_TYPE_Q4_K || layers[l].dn_type != GGML_TYPE_Q4_K) continue;
-            g_mb_pre[l] = cap([&, l, B]() {
+            g_mb_pre_cache[B][l] = cap([&, l, B]() {
                 double dummy_pt0 = 0.0;
                 run_layer_pre_canonical(l, B, false, false, true, true, nullptr, 0, true, true, true, false, dummy_pt0);
             });
-            g_mb_moe[l] = cap([&, l, B]() {
+            g_mb_moe_cache[B][l] = cap([&, l, B]() {
                 bool dummy_busy = false;
                 run_layer_moe_canonical(l, B, true, true, true, false, dummy_busy);
             });
         }
         in_graph_capture = false;
-        g_mb_captured_B = B;
+        g_mb_cached[B] = true;
+        g_mb_lru.push_back(B);
     }
 
     void forward_target_body(int B, bool is_verify, bool use_sparse, const int* pos_ptr, int pos_imm, bool run_lm_head, bool is_multi_slot = false, const __nv_bfloat16* precomp_embed = nullptr, const __nv_bfloat16* precomp_ple = nullptr, cudaEvent_t ev_h2d_done = nullptr) {
@@ -2903,7 +3031,7 @@ struct Qwen4IQEngine {
             bool do_cpu_cold_lg = (layer_graphs_captured && lg_mb >= 0 && use_cpu_cold_moe && !in_graph_capture && !do_prof
                                    && !is_multi_slot && cur_kv_base == 0 && pos_ptr == d_pos
                                    && vram_experts < total_experts && lw.gu_type == GGML_TYPE_Q4_K && lw.dn_type == GGML_TYPE_Q4_K);
-            bool do_batch_lg = (batch_lg_ready && g_mb_pre[l] != nullptr && g_mb_moe[l] != nullptr);
+            bool do_batch_lg = (batch_lg_ready && g_mb_pre_cache[B][l] != nullptr && g_mb_moe_cache[B][l] != nullptr);
             bool do_cpu_cold = false;
             if (do_cpu_cold_lg) {
                 do_cpu_cold = true;
@@ -2915,9 +3043,9 @@ struct Qwen4IQEngine {
 
             } else if (do_batch_lg) {
                 do_cpu_cold = true;
-                CUDA_CHECK(cudaGraphLaunch(g_mb_pre[l], stream));
+                CUDA_CHECK(cudaGraphLaunch(g_mb_pre_cache[B][l], stream));
                 CUDA_CHECK(cudaEventRecord(ev_stage_done, stream));
-                CUDA_CHECK(cudaGraphLaunch(g_mb_moe[l], stream));
+                CUDA_CHECK(cudaGraphLaunch(g_mb_moe_cache[B][l], stream));
 
             } else {
                 do_cpu_cold = (use_cpu_cold_moe && !in_graph_capture && exact_path && B <= 16
@@ -4476,8 +4604,9 @@ int main(int argc, char** argv) {
         double per_user_tps = agg_tps / (double)B;
         int match_n = 0, cmp_n = std::min((int)solo_out.size(), (int)batch_outs[0].size());
         for (int i = 0; i < cmp_n; ++i) if (solo_out[i] == batch_outs[0][i]) match_n++;
-        printf("BATCH_BENCH B=%d max_slots=%d slot_max_seq=%d pf_tps=%.1f agg_dec_tps=%.1f per_user_tps=%.1f step_ms=%.2f parity=%d/%d\n",
-               B, eng.max_slots, eng.slot_max_seq,
+        int eff_ctx_cap = (eng.d_kv_page_table != nullptr) ? eng.max_seq : eng.slot_max_seq;
+        printf("BATCH_BENCH B=%d max_slots=%d slot_max_seq=%d paged_kv=%d pf_tps=%.1f agg_dec_tps=%.1f per_user_tps=%.1f step_ms=%.2f parity=%d/%d\n",
+               B, eng.max_slots, eff_ctx_cap, (eng.d_kv_page_table != nullptr) ? 1 : 0,
                (double)total_pf_toks / std::max(1e-9, total_pf_s),
                agg_tps, per_user_tps, (dec_s * 1000.0) / steps, match_n, cmp_n);
         fflush(stdout);
@@ -4519,7 +4648,8 @@ int main(int argc, char** argv) {
                 r.max_new = std::max(1, std::min(16384, req_max_new));
                 r.stops = (req_stops_str == "-") ? stop_ids : parse_i64_csv(req_stops_str);
                 r.prompt = parse_i64_csv(req_ids_str);
-                if (r.prompt.empty() || (int)r.prompt.size() >= eng.slot_max_seq - 16) {
+                int max_ctx_limit = (eng.d_kv_page_table != nullptr) ? eng.max_seq : eng.slot_max_seq;
+                if (r.prompt.empty() || (int)r.prompt.size() >= max_ctx_limit - 16) {
                     printf("ERR %s prompt_len\n", req_id.c_str());
                     fflush(stdout);
                     continue;
@@ -4530,21 +4660,42 @@ int main(int argc, char** argv) {
             quit_flag.store(true);
         });
 
-        printf("READY %d %d\n", eng.max_slots, eng.slot_max_seq);
+        int max_ctx_limit = (eng.d_kv_page_table != nullptr) ? eng.max_seq : eng.slot_max_seq;
+        printf("READY %d %d\n", eng.max_slots, max_ctx_limit);
         fflush(stdout);
 
         std::vector<bool> slot_busy(eng.max_slots, false);
         std::vector<Req> active;
         while (true) {
-            // 1. Admit pending requests into free slots & prefill them
+            // 1. Admit pending requests into free slots (KV-page-aware dynamic admission!)
             while ((int)active.size() < eng.max_slots) {
                 Req next_r;
+                bool kv_wait = false;
+                bool kv_impossible = false;
                 {
                     std::lock_guard<std::mutex> lk(q_mtx);
                     if (pending.empty()) break;
-                    next_r = std::move(pending.front());
-                    pending.pop_front();
+                    if (eng.d_kv_page_table != nullptr) {
+                        int need_pg = eng.kv_pages_needed_for((int)pending.front().prompt.size() + 2);
+                        if (need_pg > eng.kv_num_pages) {
+                            next_r = std::move(pending.front());
+                            pending.pop_front();
+                            kv_impossible = true;
+                        } else if ((int)eng.kv_free_pages.size() < need_pg) {
+                            kv_wait = true;
+                        }
+                    }
+                    if (!kv_wait && !kv_impossible) {
+                        next_r = std::move(pending.front());
+                        pending.pop_front();
+                    }
                 }
+                if (kv_impossible) {
+                    printf("ERR %s oom_kv\n", next_r.id.c_str());
+                    fflush(stdout);
+                    continue;
+                }
+                if (kv_wait) break;
                 int free_sl = -1;
                 for (int s = 0; s < eng.max_slots; ++s) if (!slot_busy[s]) { free_sl = s; break; }
                 if (free_sl < 0) break;
@@ -4556,9 +4707,10 @@ int main(int argc, char** argv) {
                 printf("TOK %s %lld\n", next_r.id.c_str(), (long long)next_r.cur_tok);
                 bool hit_stop = false;
                 for (auto st : next_r.stops) if (next_r.cur_tok == st) hit_stop = true;
-                if (hit_stop || next_r.gen_cnt >= next_r.max_new || next_r.pos >= eng.slot_max_seq - 2) {
+                if (hit_stop || next_r.gen_cnt >= next_r.max_new || next_r.pos >= max_ctx_limit - 2) {
                     double pf_tps = (double)next_r.prompt.size() / std::max(1e-9, next_r.pf_s);
                     printf("DONE %s %d %.1f 0.0\n", next_r.id.c_str(), next_r.gen_cnt, pf_tps);
+                    eng.release_slot_kv_pages(free_sl);
                     slot_busy[free_sl] = false;
                 } else {
                     active.push_back(std::move(next_r));
@@ -4570,6 +4722,30 @@ int main(int argc, char** argv) {
                 if (quit_flag.load()) break;
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
                 continue;
+            }
+
+            // 1b. Pre-step dynamic KV page growth check (gracefully finish if shared pool is 100% full)
+            if (eng.d_kv_page_table != nullptr) {
+                std::vector<Req> runnable;
+                runnable.reserve(active.size());
+                auto t_chk = std::chrono::high_resolution_clock::now();
+                bool freed_any = false;
+                for (auto& r : active) {
+                    if (!eng.ensure_slot_kv_pages(r.slot, r.pos + 1)) {
+                        double dec_s = std::chrono::duration<double>(t_chk - r.t_dec0).count();
+                        double pf_tps = (double)r.prompt.size() / std::max(1e-9, r.pf_s);
+                        double dec_tps = (r.gen_cnt > 1 && dec_s > 0.0) ? ((double)(r.gen_cnt - 1) / dec_s) : 0.0;
+                        printf("DONE %s %d %.1f %.1f\n", r.id.c_str(), r.gen_cnt, pf_tps, dec_tps);
+                        eng.release_slot_kv_pages(r.slot);
+                        slot_busy[r.slot] = false;
+                        freed_any = true;
+                    } else {
+                        runnable.push_back(std::move(r));
+                    }
+                }
+                if (freed_any) fflush(stdout);
+                active.swap(runnable);
+                if (active.empty()) continue;
             }
 
             // 2. Step all active concurrent users in ONE batched forward pass!
@@ -4594,11 +4770,12 @@ int main(int argc, char** argv) {
                 printf("TOK %s %lld\n", r.id.c_str(), (long long)r.cur_tok);
                 bool hit_stop = false;
                 for (auto st : r.stops) if (r.cur_tok == st) hit_stop = true;
-                if (hit_stop || r.gen_cnt >= r.max_new || r.pos >= eng.slot_max_seq - 2) {
+                if (hit_stop || r.gen_cnt >= r.max_new || r.pos >= max_ctx_limit - 2) {
                     double dec_s = std::chrono::duration<double>(t_now - r.t_dec0).count();
                     double pf_tps = (double)r.prompt.size() / std::max(1e-9, r.pf_s);
                     double dec_tps = (r.gen_cnt > 1 && dec_s > 0.0) ? ((double)(r.gen_cnt - 1) / dec_s) : 0.0;
                     printf("DONE %s %d %.1f %.1f\n", r.id.c_str(), r.gen_cnt, pf_tps, dec_tps);
+                    eng.release_slot_kv_pages(r.slot);
                     slot_busy[r.slot] = false;
                 } else {
                     still_active.push_back(std::move(r));

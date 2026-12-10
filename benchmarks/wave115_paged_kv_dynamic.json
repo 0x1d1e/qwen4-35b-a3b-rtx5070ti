@@ -1,0 +1,166 @@
+{
+  "wave": 115,
+  "title": "Dynamic Paged KV Allocator (256-tok pages) + Multi-B LRU CUDA Graph Cache",
+  "model": "cyber_q4km.q4iq",
+  "caps": {
+    "cpu_threads": 12,
+    "vram_cap_mb": 10850,
+    "ram_cap_mb": 15360,
+    "gpu_cold_pct": 0
+  },
+  "paired_ab": {
+    "B2": {
+      "static": {
+        "B": 2,
+        "max_slots": 2,
+        "slot_max_seq": 65536,
+        "paged_kv": 0,
+        "pf_tps": 193.0,
+        "agg_dec_tps": 96.7,
+        "per_user_tps": 48.4,
+        "step_ms": 20.68,
+        "parity_match": 32,
+        "parity_total": 32,
+        "peak_vram_mib": 9734,
+        "peak_vram_pct": 59.71,
+        "peak_ram_gib": 12.96,
+        "mean_gpu_pct": 16.9
+      },
+      "paged": {
+        "B": 2,
+        "max_slots": 2,
+        "slot_max_seq": 131072,
+        "paged_kv": 1,
+        "pf_tps": 185.8,
+        "agg_dec_tps": 96.8,
+        "per_user_tps": 48.4,
+        "step_ms": 20.67,
+        "parity_match": 32,
+        "parity_total": 32,
+        "peak_vram_mib": 9734,
+        "peak_vram_pct": 59.71,
+        "peak_ram_gib": 12.96,
+        "mean_gpu_pct": 15.7
+      },
+      "pf_delta_pct": -3.73,
+      "dec_delta_pct": 0.1
+    },
+    "B4": {
+      "static": {
+        "B": 4,
+        "max_slots": 4,
+        "slot_max_seq": 32768,
+        "paged_kv": 0,
+        "pf_tps": 191.2,
+        "agg_dec_tps": 145.7,
+        "per_user_tps": 36.4,
+        "step_ms": 27.45,
+        "parity_match": 32,
+        "parity_total": 32,
+        "peak_vram_mib": 9734,
+        "peak_vram_pct": 59.71,
+        "peak_ram_gib": 13.08,
+        "mean_gpu_pct": 16.1
+      },
+      "paged": {
+        "B": 4,
+        "max_slots": 4,
+        "slot_max_seq": 131072,
+        "paged_kv": 1,
+        "pf_tps": 197.7,
+        "agg_dec_tps": 177.1,
+        "per_user_tps": 44.3,
+        "step_ms": 22.58,
+        "parity_match": 32,
+        "parity_total": 32,
+        "peak_vram_mib": 9734,
+        "peak_vram_pct": 59.71,
+        "peak_ram_gib": 13.08,
+        "mean_gpu_pct": 15.5
+      },
+      "pf_delta_pct": 3.4,
+      "dec_delta_pct": 21.55
+    },
+    "B8": {
+      "static": {
+        "B": 8,
+        "max_slots": 8,
+        "slot_max_seq": 16384,
+        "paged_kv": 0,
+        "pf_tps": 190.3,
+        "agg_dec_tps": 199.6,
+        "per_user_tps": 24.9,
+        "step_ms": 40.09,
+        "parity_match": 32,
+        "parity_total": 32,
+        "peak_vram_mib": 9734,
+        "peak_vram_pct": 59.71,
+        "peak_ram_gib": 13.33,
+        "mean_gpu_pct": 15.7
+      },
+      "paged": {
+        "B": 8,
+        "max_slots": 8,
+        "slot_max_seq": 131072,
+        "paged_kv": 1,
+        "pf_tps": 187.1,
+        "agg_dec_tps": 225.3,
+        "per_user_tps": 28.2,
+        "step_ms": 35.5,
+        "parity_match": 32,
+        "parity_total": 32,
+        "peak_vram_mib": 9734,
+        "peak_vram_pct": 59.71,
+        "peak_ram_gib": 13.33,
+        "mean_gpu_pct": 14.6
+      },
+      "pf_delta_pct": -1.68,
+      "dec_delta_pct": 12.88
+    }
+  },
+  "dynamic_serve_batch": {
+    "ready": "READY 8 131072",
+    "solo_24k": {
+      "gen_cnt": 16,
+      "pf_tps": 383.7,
+      "dec_tps": 45.3
+    },
+    "mix_18k": {
+      "gen_cnt": 24,
+      "pf_tps": 389.3,
+      "dec_tps": 1.1
+    },
+    "mix_4k": {
+      "gen_cnt": 7,
+      "pf_tps": 460.0,
+      "dec_tps": 1.4
+    },
+    "mix_1k": {
+      "gen_cnt": 16,
+      "pf_tps": 424.8,
+      "dec_tps": 1.5
+    },
+    "mix_512": {
+      "gen_cnt": 32,
+      "pf_tps": 407.7,
+      "dec_tps": 3.3
+    },
+    "reuse_a": {
+      "gen_cnt": 24,
+      "pf_tps": 425.0,
+      "dec_tps": 5.7
+    },
+    "reuse_b": {
+      "gen_cnt": 24,
+      "pf_tps": 413.4,
+      "dec_tps": 14.9
+    },
+    "fragmented_parity": "24/24",
+    "fragmented_parity_ok": true,
+    "peak_vram_mib": 9764,
+    "peak_vram_pct": 59.89,
+    "peak_ram_gib": 13.39,
+    "mean_gpu_pct": 92.8
+  },
+  "ALL_PASS": true
+}

@@ -2128,15 +2128,24 @@ __global__ void __launch_bounds__(256) k_qsa_qkv_rope_store_kv_iq(
     float* __restrict__ idx_k_grp_sc_cache,      // [max_groups] FP32
     __nv_bfloat16* __restrict__ idx_k_raw_saved, // [B, 128] (nullable)
     const int* __restrict__ d_base_pos, int base_pos_imm, int kv_mode,
-    const int* __restrict__ d_batch_pos = nullptr, const int* __restrict__ d_batch_kv_base = nullptr, int kv_base_imm = 0
+    const int* __restrict__ d_batch_pos = nullptr, const int* __restrict__ d_batch_kv_base = nullptr, int kv_base_imm = 0,
+    const int* __restrict__ d_kv_page_table = nullptr, int kv_page_stride = 0, const int* __restrict__ d_batch_slots = nullptr
 ) {
     int b = blockIdx.x;
     int y = blockIdx.y; // 0..15=Q, 16..17=K, 18..19=V, 20..23=idx_q, 24=idx_k_grp4
     int d = threadIdx.x;
     int base_pos = (d_base_pos != nullptr) ? d_base_pos[0] : base_pos_imm;
     int pos = (d_batch_pos != nullptr) ? d_batch_pos[b] : (base_pos + b);
-    int kv_pos = ((d_batch_kv_base != nullptr) ? d_batch_kv_base[b] : kv_base_imm) + pos;
-    if (y >= 20 && (d_batch_kv_base != nullptr || kv_base_imm != 0)) return;
+    int kv_pos;
+    if (d_kv_page_table != nullptr) {
+        const int* pt = (d_batch_slots != nullptr)
+            ? (d_kv_page_table + (size_t)d_batch_slots[b] * kv_page_stride)
+            : d_kv_page_table;
+        kv_pos = (pt[pos >> 8] << 8) | (pos & 255);
+    } else {
+        kv_pos = ((d_batch_kv_base != nullptr) ? d_batch_kv_base[b] : kv_base_imm) + pos;
+    }
+    if (y >= 20 && (d_kv_page_table != nullptr || d_batch_kv_base != nullptr || kv_base_imm != 0)) return;
 
     if (y < 16) {
         const __nv_bfloat16* qp = q_raw + ((size_t)b * 16 + y) * 512;
@@ -2383,7 +2392,8 @@ __global__ void __launch_bounds__(256) k_qsa_splitkv_gqa8_iq(
     float* __restrict__ part_m,                // [B, 16, n_splits]
     float* __restrict__ part_l,                // [B, 16, n_splits]
     const int* __restrict__ d_base_pos, int base_pos_imm, int n_splits,
-    const int* __restrict__ d_batch_pos = nullptr, const int* __restrict__ d_batch_kv_base = nullptr, int kv_base_imm = 0
+    const int* __restrict__ d_batch_pos = nullptr, const int* __restrict__ d_batch_kv_base = nullptr, int kv_base_imm = 0,
+    const int* __restrict__ d_kv_page_table = nullptr, int kv_page_stride = 0, const int* __restrict__ d_batch_slots = nullptr
 ) {
     int b    = blockIdx.x;
     int kh   = blockIdx.y; // 0 or 1
@@ -2395,6 +2405,12 @@ __global__ void __launch_bounds__(256) k_qsa_splitkv_gqa8_iq(
 
     int valid_len   = (d_batch_pos != nullptr) ? (d_batch_pos[b] + 1) : (base_pos + b + 1);
     int slot_kv_off = (d_batch_kv_base != nullptr) ? d_batch_kv_base[b] : kv_base_imm;
+    const int* slot_pt = nullptr;
+    if (d_kv_page_table != nullptr) {
+        slot_pt = (d_batch_slots != nullptr)
+            ? (d_kv_page_table + (size_t)d_batch_slots[b] * kv_page_stride)
+            : d_kv_page_table;
+    }
     int tail_start  = valid_len & ~3;
     int tail_len    = valid_len - tail_start;
     int n_grp_items = (topk_grp != nullptr) ? min(valid_len >> 2, 512) : 0;
@@ -2445,7 +2461,8 @@ __global__ void __launch_bounds__(256) k_qsa_splitkv_gqa8_iq(
         if (lane == 0) s_ok[wid] = ok ? 1 : 0;
 
         if (ok) {
-            size_t kv_base = (size_t)(slot_kv_off + pos) * 2 + kh;
+            int phys_pos = (slot_pt != nullptr) ? ((slot_pt[pos >> 8] << 8) | (pos & 255)) : (slot_kv_off + pos);
+            size_t kv_base = (size_t)phys_pos * 2 + kh;
             float kf[8], vf[8];
             if constexpr (KV_MODE == 0) {
                 uint4 ku = reinterpret_cast<const uint4*>(reinterpret_cast<const __nv_bfloat16*>(K_cache) + kv_base * 256)[lane];

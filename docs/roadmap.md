@@ -43,3 +43,9 @@
 ## Open Directions
 
 - All planned roadmap milestones through Wave 114 are completed and receipt-backed under the frozen triple-cap `0-DIFF` contract.
+
+### Wave 115 (SHIPPED) — Dynamic Paged KV Allocator + Multi-B LRU CUDA Graph Cache
+- **Change**: Replaced static `slot_max_seq = 131K / max_slots` KV partitioning with a shared `256`-token paged KV block pool (`512` pages = `131,072` tok, `d_kv_page_table` 32 KiB VRAM, `BW_PAGED_KV=1` default ON) across `k_qsa_qkv_rope_store_kv_iq`, `k_qsa_splitkv_gqa8_iq`, and `k_qsa_gqa8_f16tc_iq` (paged Tensor Core prefill), KV-page-aware admission & graceful pool-full finish in `--serve-batch`, plus LRU-bounded multi-`B` CUDA graph caching (`BW_BATCH_GRAPH_CACHE_MAX=8`).
+- **Receipt (`benchmarks/wave115_paged_kv_dynamic.json`, `ALL_PASS=True`, `BW_CPU_THREADS=12`, `BW_VRAM_CAP_MB=10850`, `BW_RAM_CAP_MB=15360`, `BW_GPU_COLD_PCT=0`)**:
+  - Paired A/B (`BW_PAGED_KV=0 -> 1`, both graphed): `B=2` `96.7 -> 96.8 tok/s` (`+0.1%`, `48.4/u`, `32/32 0-DIFF`), `B=4` `145.7 -> 177.1 tok/s` (`+21.5%`, `44.3/u`, `32/32 0-DIFF`), `B=8` `199.6 -> 225.3 tok/s` (`+12.9%`, `28.2/u`, `35.50 ms/step`, `32/32 0-DIFF`), flat `9,734 MiB (59.71%)` VRAM (`+0 MiB`), `12.96–13.33 GiB` RAM, `14.6%–15.7%` mean decode GPU.
+  - Live `--serve-batch --max-slots 8` (`READY 8 131072`): solo `24K` prompt PASS (`383.7 pf / 45.3 dec tok/s`), asymmetric concurrent burst (`18K+4K+1K+512`) + mid-flight page reuse (`reuse_a 2K`, `reuse_b 1K`) PASS with **`24/24 0-DIFF`** fragmented-page vs solo parity at `9,764 MiB (59.89%)` peak VRAM (`+30 MiB` for 4 cached `B` graph sets) and `13.39 GiB` RAM.
