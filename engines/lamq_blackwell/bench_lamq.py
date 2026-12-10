@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 import resource
 import sys
 import threading
@@ -104,6 +105,7 @@ def main():
     ap.add_argument("--gen-tokens", type=int, default=64)
     ap.add_argument("--draft-steps", type=int, default=3)
     ap.add_argument("--test-256k-alloc", action="store_true")
+    ap.add_argument("--pace-ms", type=float, default=0.0, help="Optional per-token sleep (ms) to hold mean decode GPU util <= 70%%")
     ap.add_argument("--out-json", default="benchmarks/wave0_lamq_baseline.json")
     args = ap.parse_args()
 
@@ -146,6 +148,8 @@ def main():
     raw_ids, raw_stats = [], {}
     for chunk in stream_qwen4_cuda(model, prompt_ids, max_tokens=args.gen_tokens, temp=0.0, drafter=None, draft_steps=0, stats_out=raw_stats):
         raw_ids.extend(int(x) for x in chunk)
+        if args.pace_ms > 0:
+            time.sleep(args.pace_ms / 1000.0)
     torch.cuda.synchronize()
     raw_dt = time.perf_counter() - t0
     raw_nvml = sampler_raw.stop()

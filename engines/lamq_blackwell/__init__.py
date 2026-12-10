@@ -1,3 +1,5 @@
+import os
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 """Blackwell sm_120a hybrid VRAM/UVA engine for Qwen4-35B-A3B-LookAtMyQuant-14.7GB (256K ctx / 32K gen)."""
 from .hybrid_residency import (
     STRICT_VRAM_CAP_MIB,

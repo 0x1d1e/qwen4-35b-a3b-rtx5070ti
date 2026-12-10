@@ -99,6 +99,7 @@ def main():
         "top144_min_hit_rate": round(min_hit, 4),
         "top144_max_hit_rate": round(max_hit, 4),
         "layers": rankings,
+        "counts": counts.tolist(),
     }
     out_path.write_text(json.dumps(payload))
     print(f"Saved -> {out_path} ({out_path.stat().st_size} bytes)")

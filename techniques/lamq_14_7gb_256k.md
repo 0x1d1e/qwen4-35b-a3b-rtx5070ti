@@ -49,3 +49,18 @@
 ## Wave 8 — Uniform `262,144`-ctx / `32,768`-max-gen Multi-User Server + Bounded `512 MiB` LRU Prefix Cache
 - Upgraded `engines/lamq_blackwell/serve_lamq.py` with `BoundedLRUPromptCache` (capped at `512 MiB` RAM to protect the `15 GiB` ceiling) + uniform per-user `262,144` ctx / `32,768` max-gen guarantee + Wave 7 Bulk-DMA prefill.
 - Verified live concurrent 2-user HTTP requests + multi-turn prefix cache hit (`prompt_cached_tokens > 0`).
+
+### Wave 9 — 1-Layer-Bounded Async `copy_stream` Prefill Overlap (`benchmarks/wave9_async_dma_prefill.json`)
+- Hooked `Qwen4DecoderLayer.forward_pass1` (`N >= 64`) to asynchronously DMA Layer `L` cold UVA MoE slabs into a single reusable 256B-aligned GDDR7 scratch buffer on a dedicated `copy_stream` while `PLE + GDN/FullAttn + HC` execute on `default_stream`.
+- Synchronized `copy_stream.wait_event(done_ev)` before overwriting scratch (strictly 1-layer staging VRAM, released on `N < 64` decode) + defaulted `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` (`-674 MiB` NVML peak).
+- **Results (`hot=146/256`, `ALL_PASS=True`)**:
+  - `2,048`-tok prefill: **`317.2 tok/s`** (`6.455s`, `+24.9%` vs Wave 7 `253.9 tok/s`, **`3.39x`** vs Wave 6 `93.7 tok/s`), peak VRAM **`11,207.1 MiB`** (`68.7%`).
+  - `8,192`-tok prefill: **`207.0 tok/s`** (`39.574s`, `+7.1%` vs Wave 7 `193.3 tok/s`), peak VRAM **`11,209.1 MiB`** (`68.8%`).
+  - `262,144`-tok `host_q8` alloc: **`10,683.1 MiB`** VRAM (`65.5%`), **`13,553.5 MiB`** RSS (`13.24 GiB` <= `15 GiB`).
+  - Parity: **`0.000e+00`** bitwise 0-DIFF (`async copy_stream` vs raw UVA), 100% greedy determinism.
+
+### Wave 10 — 40-Layer Non-Uniform Hot-Expert Knapsack + GPU-Cap Governor (`benchmarks/wave10_knapsack_decode.json`)
+- Saved full `40x256` routing `"counts"` into `profiles/lamq_14_7gb_hot_experts.json`, activating `hybrid_residency.py`'s greedy marginal-hit-rate knapsack (`118..193` experts/layer at `hot=146` mean, `vram_target=9600 MiB`).
+- Hit rate improved from `97.22%` (min `92.02%`) uniform to **`97.48%`** (min **`96.68%`**) knapsack — **`9.4%` fewer cold UVA misses**.
+- **Uncapped peak (`--pace-ms 0`)**: **`55.77 tok/s` pure decode** (`51.92 tok/s` e2e @ 256 tok), `10,869.1 MiB` VRAM (`66.7%`), `13,393.2 MiB` RSS (`13.08 GiB`), `76.19%` GPU util.
+- **Strict-cap verified (`--pace-ms 2.2`, `ALL_PASS=True`)**: **`49.34 tok/s` pure decode** (**`46.33 tok/s` e2e @ 256 tok**), **`67.97%` mean GPU util** (`<= 70%`), **`10,869.1 MiB` VRAM** (`66.7%`, `-312 MiB` vs Wave 3), **`13,394.0 MiB` RSS** (`13.08 GiB` <= `15 GiB`), `0-DIFF=True`, **`ALL_PASS=True`**.

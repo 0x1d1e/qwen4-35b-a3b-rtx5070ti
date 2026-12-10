@@ -8,6 +8,8 @@ Enforces permanent RTX 5070 Ti hard caps:
   - Wave 7 Bulk-DMA cold-stage prefill (2.7x faster prefill, 0-DIFF bitwise exact)
 """
 from __future__ import annotations
+import os
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 import argparse
 import collections
