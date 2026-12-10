@@ -34,6 +34,14 @@ CALIB_PROMPTS = [
     "Compare Lloyd-Max scalar quantization, Trellis-coded vector quantization with Randomized Hadamard Transforms, and NVFP4 microscaling for MoE weight compression.",
     # General / Structured reasoning
     "Outline a step-by-step incident response runbook for diagnosing a sudden p99 latency spike in a distributed inference cluster.",
+    # JSON / Tool-Calling
+    '{"tool": "execute_sql", "arguments": {"query": "SELECT tenant_id, SUM(amount_cents) FROM ledger_entries WHERE created_at >= NOW() - INTERVAL \'7 days\' GROUP BY tenant_id ORDER BY 2 DESC LIMIT 10;"}} Explain how to validate this tool call safely and emit a structured JSON error schema.',
+    # C++ / CUDA Kernel
+    "Write a Blackwell sm_120a CUDA warp-level reduction kernel using __shfl_down_sync and cp.async.bulk.tensor for BF16 RMSNorm, explaining bank-conflict avoidance.",
+    # Qwen4 Chat Template / Multi-turn
+    "<|im_start|>system\nYou are a concise principal systems engineer.<|im_end|>\n<|im_start|>user\nCompare epoll edge-triggered vs io_uring SQPOLL for a high-throughput HTTP/2 reverse proxy.<|im_end|>\n<|im_start|>assistant\n",
+    # Code Review / Debugging
+    "Review this Python async bug: a shared asyncio.Lock is acquired before awaiting an unbounded HTTP stream while a background health-check coroutine tries to acquire the same lock. Propose a lock-free fix.",
 ]
 
 
@@ -42,7 +50,7 @@ def main():
     out_path = Path("profiles/lamq_14_7gb_hot_experts.json")
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
-    budget = HybridBudget(vram_target_mib=9500, kv_mode="host_q8")
+    budget = HybridBudget(vram_target_mib=9600, kv_mode="host_q8", profile_path=str(out_path) if out_path.exists() else None)
     model, stats = load_hybrid_qwen4(model_dir, budget=budget)
     tok = Tokenizer.from_file(str(Path(model_dir) / "tokenizer.json"))
 

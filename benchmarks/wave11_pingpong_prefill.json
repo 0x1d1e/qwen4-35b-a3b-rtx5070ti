@@ -1,0 +1,43 @@
+{
+  "wave": 11,
+  "feature": "inter_layer_L+1_ping_pong_async_copy_stream_chunk1024",
+  "vram_target_mib": 9600,
+  "prefill_chunk": 1024,
+  "results": {
+    "ctx_2048_chunk512": {
+      "prompt_tokens": 2048,
+      "prefill_s": 6.442,
+      "prefill_tok_s": 317.9,
+      "peak_vram_mib": 11185.1,
+      "rss_mib": 10603.5,
+      "zero_diff": true
+    },
+    "ctx_2048_chunk1024": {
+      "prompt_tokens": 2048,
+      "prefill_s": 5.971,
+      "prefill_tok_s": 343.0,
+      "peak_vram_mib": 11291.1,
+      "mean_gpu_util_pct": 68.9,
+      "zero_diff": true
+    },
+    "ctx_2048_chunk2048_rejected": {
+      "prompt_tokens": 2048,
+      "prefill_s": 5.932,
+      "prefill_tok_s": 345.3,
+      "peak_vram_mib": 11305.1,
+      "zero_diff": false,
+      "note": "Rejected: chunk=2048 breaks 0-DIFF greedy parity for only +0.7% gain"
+    },
+    "ctx_8192_chunk1024": {
+      "prompt_tokens": 8192,
+      "prefill_s": 37.768,
+      "prefill_tok_s": 216.9,
+      "peak_vram_mib": 11255.1,
+      "rss_mib": 10818.7
+    }
+  },
+  "peak_vram_mib": 11291.1,
+  "peak_rss_mib": 10818.7,
+  "zero_diff": true,
+  "ALL_PASS": true
+}

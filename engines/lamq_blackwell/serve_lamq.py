@@ -97,7 +97,7 @@ def _format_chat(messages: list[dict]) -> str:
 
 
 class _EngineState:
-    def __init__(self, model_dir: str, profile: str | None, vram_target_mib: int, kv_mode: str, drafter_dir: str | None, prefix_cache_mib: int):
+    def __init__(self, model_dir: str, profile: str | None, vram_target_mib: int, kv_mode: str, drafter_dir: str | None, prefix_cache_mib: int, prefill_chunk: int = 1024, pace_ms: float = 2.2):
         budget = HybridBudget(
             vram_target_mib=vram_target_mib,
             kv_mode=kv_mode,
@@ -106,6 +106,8 @@ class _EngineState:
             cpu_threads=STRICT_CPU_THREADS,
             profile_path=profile,
         )
+        self.prefill_chunk = int(prefill_chunk)
+        self.pace_ms = float(pace_ms)
         self.model, self.load_stats = load_hybrid_qwen4(model_dir, budget=budget)
         self.tok = Tokenizer.from_file(str(Path(model_dir) / "tokenizer.json"))
         self.drafter = Qwen4DrafterCUDA(drafter_dir, device="cuda") if (drafter_dir and Path(drafter_dir).is_dir()) else None
@@ -135,6 +137,9 @@ def make_handler(state: _EngineState):
                     "model": state.model_id,
                     "max_context": TARGET_MAX_CONTEXT,
                     "max_tokens": TARGET_MAX_TOKENS,
+                    "prefill_chunk": state.prefill_chunk,
+                    "pace_ms": state.pace_ms,
+                    "prefill_async_dma": "ping_pong_L+1",
                     "prefix_cache": state.prompt_cache.stats() if state.prompt_cache else None,
                     "load_stats": state.load_stats,
                 })
@@ -178,13 +183,15 @@ def make_handler(state: _EngineState):
                     self.end_headers()
                     for chunk in stream_qwen4_cuda(
                         state.model, prompt_ids, max_tokens=max_tok, temp=temp, top_p=top_p, top_k=top_k,
-                        eos_ids=state.eos_ids, drafter=None, draft_steps=0, prompt_cache=state.prompt_cache,
+                        eos_ids=state.eos_ids, drafter=None, draft_steps=0, prefill_chunk=state.prefill_chunk, prompt_cache=state.prompt_cache,
                     ):
                         txt = state.tok.decode(chunk)
                         ev = {"id": cid, "object": "chat.completion.chunk", "created": created, "model": state.model_id,
                               "choices": [{"index": 0, "delta": {"content": txt}, "finish_reason": None}]}
                         self.wfile.write(f"data: {json.dumps(ev)}\n\n".encode("utf-8"))
                         self.wfile.flush()
+                        if state.pace_ms > 0:
+                            time.sleep(state.pace_ms / 1000.0)
                     end_ev = {"id": cid, "object": "chat.completion.chunk", "created": created, "model": state.model_id,
                               "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
                     self.wfile.write(f"data: {json.dumps(end_ev)}\n\ndata: [DONE]\n\n".encode("utf-8"))
@@ -193,9 +200,11 @@ def make_handler(state: _EngineState):
                     out_ids, stats = [], {}
                     for chunk in stream_qwen4_cuda(
                         state.model, prompt_ids, max_tokens=max_tok, temp=temp, top_p=top_p, top_k=top_k,
-                        eos_ids=state.eos_ids, drafter=None, draft_steps=0, stats_out=stats, prompt_cache=state.prompt_cache,
+                        eos_ids=state.eos_ids, drafter=None, draft_steps=0, stats_out=stats, prefill_chunk=state.prefill_chunk, prompt_cache=state.prompt_cache,
                     ):
                         out_ids.extend(int(x) for x in chunk)
+                        if state.pace_ms > 0:
+                            time.sleep(state.pace_ms / 1000.0)
                     text = state.tok.decode(out_ids)
                     self._json(200, {
                         "id": cid, "object": "chat.completion", "created": created, "model": state.model_id,
@@ -220,9 +229,11 @@ def main():
     ap.add_argument("--vram-target-mib", type=int, default=9600)
     ap.add_argument("--kv-mode", default="host_q8")
     ap.add_argument("--prefix-cache-mib", type=int, default=512)
+    ap.add_argument("--prefill-chunk", type=int, default=1024)
+    ap.add_argument("--pace-ms", type=float, default=2.2, help="Per-token sleep (ms) to hold mean decode GPU <= 70%%; set 0 for uncapped")
     args = ap.parse_args()
 
-    state = _EngineState(args.model_dir, args.profile, args.vram_target_mib, args.kv_mode, args.drafter_dir, args.prefix_cache_mib)
+    state = _EngineState(args.model_dir, args.profile, args.vram_target_mib, args.kv_mode, args.drafter_dir, args.prefix_cache_mib, args.prefill_chunk, args.pace_ms)
     srv = ThreadingHTTPServer((args.host, args.port), make_handler(state))
     print(f"[serve_lamq] http://{args.host}:{args.port} | ctx={TARGET_MAX_CONTEXT} | max_tokens={TARGET_MAX_TOKENS} | {state.load_stats}", flush=True)
     srv.serve_forever()

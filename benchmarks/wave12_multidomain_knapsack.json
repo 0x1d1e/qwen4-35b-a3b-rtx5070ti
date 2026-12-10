@@ -1,0 +1,70 @@
+{
+  "model_dir": "models/Qwen4-35B-A3B-LookAtMyQuant-14.7GB",
+  "load_sec": 7.83,
+  "load_stats": {
+    "expert_vram_bytes": 7305527296,
+    "expert_uva_bytes": 5399019520,
+    "hot_per_layer": 146.0,
+    "hot_knapsack_minmax": [
+      123,
+      189
+    ],
+    "vram_allocated_mib": 8989.3,
+    "vram_reserved_mib": 9092.0,
+    "expert_vram_mib": 6967.1,
+    "expert_uva_mib": 5148.9,
+    "kv_mode": "host_q8",
+    "max_context": 262144,
+    "max_tokens": 32768,
+    "tuning_file": "/home/kosal/gemini-workspace/qwen4-35b-a3b-rtx5070ti/profiles/nvidia-geforce-rtx-5070-ti_sm120_70sm.json"
+  },
+  "raw": {
+    "tokens": 256,
+    "tok_s": 46.58,
+    "stats": {
+      "prompt_cached_tokens": 0,
+      "prompt_s": 0.3518053939988022,
+      "rounds_s": 5.139257009002904,
+      "decode_tokens": 255,
+      "tokens_per_check": 1.0
+    },
+    "nvml": {
+      "mean_gpu_util_pct": 69.48,
+      "peak_gpu_util_pct": 89.0,
+      "peak_global_vram_mib": 10889.1,
+      "samples": 108
+    }
+  },
+  "spec": {
+    "draft_steps": 0,
+    "tokens": 0,
+    "tok_s": 0.0,
+    "parity_0diff": true,
+    "stats": {},
+    "nvml": {}
+  },
+  "ctx_256k": {
+    "allocated_ctx": 262144,
+    "kv_mode": "host_q8",
+    "vram_after_256k_mib": 9349.4,
+    "rss_after_256k_mib": 13339.0
+  },
+  "peak_vram_mib": 10889.1,
+  "rss_mib": 13339.0,
+  "caps": {
+    "vram_mib": 11412,
+    "ram_mib": 15360,
+    "cpu_threads": 12,
+    "max_ctx": 262144,
+    "max_tokens": 32768
+  },
+  "ALL_PASS": true,
+  "sample_text": "\n\nBlackwell sm_120a GPUs benefit from hybrid GDDR7 + UVA pinned-host MoE residency for 256K context windows because the architecture combines high-bandwidth GDDR7 memory with Unified Virtual Addressing",
+  "uncapped_peak": {
+    "pure_tok_s": 56.6,
+    "e2e_tok_s": 52.57,
+    "mean_gpu_util_pct": 77.41,
+    "peak_vram_mib": 10889.1,
+    "rss_mib": 13339.5
+  }
+}

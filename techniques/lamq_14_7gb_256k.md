@@ -64,3 +64,16 @@
 - Hit rate improved from `97.22%` (min `92.02%`) uniform to **`97.48%`** (min **`96.68%`**) knapsack — **`9.4%` fewer cold UVA misses**.
 - **Uncapped peak (`--pace-ms 0`)**: **`55.77 tok/s` pure decode** (`51.92 tok/s` e2e @ 256 tok), `10,869.1 MiB` VRAM (`66.7%`), `13,393.2 MiB` RSS (`13.08 GiB`), `76.19%` GPU util.
 - **Strict-cap verified (`--pace-ms 2.2`, `ALL_PASS=True`)**: **`49.34 tok/s` pure decode** (**`46.33 tok/s` e2e @ 256 tok**), **`67.97%` mean GPU util** (`<= 70%`), **`10,869.1 MiB` VRAM** (`66.7%`, `-312 MiB` vs Wave 3), **`13,394.0 MiB` RSS** (`13.08 GiB` <= `15 GiB`), `0-DIFF=True`, **`ALL_PASS=True`**.
+
+### Wave 11 — Inter-Layer `L+1` Ping-Pong Async `copy_stream` Prefill + `chunk=1024` (`benchmarks/wave11_pingpong_prefill.json`)
+- Upgraded `_install_bulk_dma_prefill()` in `hybrid_residency.py` to a 2-slot reusable GDDR7 ping-pong scratch buffer that kicks off Layer `L+1`'s cold UVA DMA at the start of Layer `L`'s MoE, overlapping DMA behind `MoE(L) + PLE/GDN/FullAttn/HC(L+1)` (both slots released on `N < 64` decode so decode VRAM has 0 overhead).
+- Swept `prefill_chunk`: `chunk=1024` preserves `0-DIFF=True` while halving PCIe chunk transfers (`chunk=2048` rejected for breaking BF16 0-DIFF for only `+0.7%`).
+- **Results (`vram_target=9600`, `chunk=1024`, `ALL_PASS=True`)**:
+  - `2,048`-tok prefill: **`343.0 tok/s`** (`5.971s`, `+35.1%` vs Wave 7 `253.9`, **`3.66x`** vs Wave 6 `93.7`), peak VRAM **`11,291.1 MiB`** (`69.3%` <= 70%), `0-DIFF=True`.
+  - `8,192`-tok prefill: **`216.9 tok/s`** (`37.768s`, `+12.2%` vs Wave 7 `193.3`), peak VRAM **`11,255.1 MiB`** (`69.0%` <= 70%), RSS `10,818.7 MiB`.
+
+### Wave 12 — 12-Domain Expanded Knapsack Calibration + `serve_lamq.py` Strict-Cap Integration (`benchmarks/wave12_multidomain_knapsack.json`)
+- Expanded `profile_hot_experts.py` to 12 diverse domains (`1,069` tokens: CUDA, Python, Rust, Math, SQL, Security, Quantization, SRE, JSON/Tool-calling, C++ SM120 kernels, Qwen4 chat template, async debugging) -> tighter knapsack `[123..189]/L`.
+- Wired `--prefill-chunk 1024`, `--pace-ms 2.2` (strict `<=70%` GPU cap default; `0` for uncapped), and `/health` telemetry (`prefill_async_dma: "ping_pong_L+1"`, `hot_knapsack_minmax`) into `serve_lamq.py` and verified live HTTP + prefix cache hit.
+- **Uncapped peak (`--pace-ms 0`)**: **`56.60 tok/s` pure decode** (**`52.57 tok/s` e2e** @ 256 tok, `+76.4%` vs Wave 0), `10,889.1 MiB` VRAM (`66.8%`), `13,339.5 MiB` RSS (`13.03 GiB`), `77.41%` GPU.
+- **Strict-cap verified (`--pace-ms 2.2`, `ALL_PASS=True`)**: **`49.62 tok/s` pure decode** (**`46.58 tok/s` e2e** @ 256 tok), **`69.48%` GPU** (`<= 70%`), **`10,889.1 MiB` VRAM** (`66.8%` <= 70%), **`13,339.0 MiB` RSS** (`13.03 GiB` <= 15 GiB), `0-DIFF=True`, **`ALL_PASS=True`**.
