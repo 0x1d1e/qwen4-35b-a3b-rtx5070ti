@@ -34,8 +34,10 @@
 - **`BW_UVA_HUGEPAGE=1` (`mmap` + `MADV_HUGEPAGE` + `cudaHostRegisterMapped`)**: 0-DIFF PASS, but regressed fixed-`B=8` `RUST_1K` (`112.1 → 111.0 tok/s`, `-1.0%`) vs native `cudaHostAllocMapped`.
 - **`M==3` 4-row AVX-VNNI microkernel (`cpu_dot_q4k_4rows_fixed<3>`)**: Regressed `RUST_1K` (`124.1 → 112.9 tok/s`, `B=8` `30.28 → 33.79 ms/step`) due to AVX2 YMM register spilling in the 12-accumulator inner Q4_K loop.
 
+- **Wave 112 2M-token `TRC2` DFlash2 distillation (`b61e83f`)**: Collected `2,000,720` tokens (`3,795` traces, `10` shards, `96.98%` teacher `final_h` argmax parity) and ran 3 ablations (`kl_alpha=0.7` QAT `lr=1.2e-4` 4k steps, `--bf16-only` `kl_alpha=0.05` `lr=3e-5` 1.5k steps, QAT `kl_alpha=0.05` `lr=2e-5` 1.5k steps). All 3 lowered `val_loss` (`3.123 → 2.810–2.916`) but strictly degraded held-out `E[acc]` (`3.899 → 3.756–3.790` on-policy, `3.946 → 3.791–3.855` all-val). Stock `dflash2_q4.q4iq` retained; `46 GiB` shards pruned.
+- **Wave 111 1-level Top-2 tree speculation on 30L GDN + 10L QSA**: Killed on first-principles math (`~+0.07–0.10 E[acc]` vs high custom recurrence/commit complexity).
+
 ## Open Directions
 
-1. **Multi-Million-Token On-Policy DFlash2 Distillation**: Scaling `TRC2` collection + Soft-KL training from `110K` tokens to `>= 2M` diverse coding/tool/edit tokens to push `E[acc]` past stock `4.635`.
-2. **Continuous Batching Throughput (`--serve-batch`)**: Multi-request concurrent decode benchmarking under the same `<= 70%` VRAM and `<= 15 GiB` RAM contract.
-3. **Chunked Prefill PLE Pipelining**: Pushing dense `8K–124K` prefill past `~900 tok/s` without shrinking decode hot-expert residency.
+1. **Continuous Batching Throughput (`--serve-batch`)**: Multi-request concurrent decode benchmarking under the same `<= 70%` VRAM and `<= 15 GiB` RAM contract.
+2. **Chunked Prefill PLE Pipelining**: Pushing dense `8K–124K` prefill past `~900 tok/s` without shrinking decode hot-expert residency.
