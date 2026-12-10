@@ -26,7 +26,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from tokenizers import Tokenizer
 
-ROOT = "/home/kosal/qwen4-35b-a3b-rtx5070ti"
+ROOT = os.environ.get("QWEN4_ROOT", str(Path(__file__).resolve().parent.parent))
 NSMI = "/usr/lib/wsl/lib/nvidia-smi"
 TOKENIZER_PATH = f"{ROOT}/models/DFlash2/tokenizer-compat/tokenizer.json"
 VRAM_TOTAL_MIB = 16303.0

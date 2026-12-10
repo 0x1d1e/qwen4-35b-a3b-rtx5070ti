@@ -22,6 +22,8 @@
 - **Wave 108 (`b296539` / `8417300`)**: Canonical `ConfidenceVerifyPolicy` (`engine_contracts.hpp`) reading exact post-selector top-16 softmax probabilities from `k_df_selector_greedy_iq` via zero-copy `PinnedStepIO::df_probs[8]`. Paired coding gains `+3.9%` to `+14.3%` and `112K→131K` occupied decode at `116.7 tok/s`.
 - **Wave 109 (`c5de07c`)**: Canonical `ColdSchedulePolicy` (`BW_COLD_SCHED_LPT=1`) applying LPT descending-`M` ordering + zero-barrier pipelined 16-tile GU→DN work-stealing across all multi-thread layers (`n_groups <= 128`), plus Layer-0 decode PLE overlap (`BW_DECODE_PLE_OVERLAP=1`). Certified `n=3` suite (`VERBATIM_EDIT 224.8 med / 252.3 pk`, `TOOL_CALLING 112.6`, `CYBER_AUDIT_1K 121.7`, `REASONING_4K 135.7`, `RUST_1K 132.7`) and 131K occupied sweep (`6/6` needle PASS, `8K–124K` `87.9–109.0` dec, `112K→128K` `115.3` dec, `59.4%` VRAM, `13.20 GiB` RAM).
 
+- **Wave 113**: Double-buffered cross-chunk async `embed + PLE` prefill pipelining (`BW_PREFILL_PLE_PIPE=1` default in `prefill()` & `prefill_slot()`) + parallel QD=12 `B<=512` embed fetch (`+0 MiB` VRAM, `+10 MiB` pinned host RAM). Eliminated cold NVMe prefill stalls on non-repeating code (`8K_cold 782.8 → 866.7 tok/s +10.7%`, `32K_cold 838.8 → 878.4 tok/s +4.7%`, hitting the `~883 tok/s` PCIe H2D roofline); certified 131K occupied sweep (`benchmarks/wave113_occupied_sweep_128k.json`: `RELEASE_GATE: PASS`, `0-DIFF` `256/256` RUST + `411/411` TOOL, `6/6` needle PASS, flat `9,684 MiB / 59.4%` VRAM).
+
 ## Empirically Rejected Hypotheses (Fail-Closed Under DoD)
 
 - **`BW_GPU_COLD_PCT=20`**: Broke 0-DIFF greedy parity (`RUST_1K` idx 7, `TOOL_CALLING` idx 25) and regressed `RUST_1K` (`96.9` vs `100.6` TPS).
@@ -40,4 +42,3 @@
 ## Open Directions
 
 1. **Continuous Batching Throughput (`--serve-batch`)**: Multi-request concurrent decode benchmarking under the same `<= 70%` VRAM and `<= 15 GiB` RAM contract.
-2. **Chunked Prefill PLE Pipelining**: Pushing dense `8K–124K` prefill past `~900 tok/s` without shrinking decode hot-expert residency.
