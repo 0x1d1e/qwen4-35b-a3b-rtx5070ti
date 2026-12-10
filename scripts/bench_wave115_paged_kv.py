@@ -273,7 +273,7 @@ def main():
         "dynamic_serve_batch": dyn,
         "ALL_PASS": all_pass,
     }
-    out_path = ROOT / "benchmarks/wave115_paged_kv_dynamic.json"
+    out_path = Path(os.environ.get("OUT_JSON", str(ROOT / "benchmarks/wave115_paged_kv_dynamic.json")))
     out_path.write_text(json.dumps(receipt, indent=2) + "\n")
     print(f"\nSaved {out_path} | ALL_PASS={all_pass}", flush=True)
     assert all_pass, "Wave 115 gate FAILED!"

@@ -30,3 +30,4 @@ engines/baselines/
 engines/blackwell_q4km/blackwell_q4km
 engines/blackwell_q4km/blackwell_q4km.new
 !engines/blackwell_q4km/profiles/*.bin
+techniques/index.sqlite

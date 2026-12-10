@@ -811,7 +811,7 @@ struct Qwen4IQEngine {
         CUDA_CHECK(cudaEventCreateWithFlags(&ev_moe_done, cudaEventDisableTiming));
         CUDA_CHECK(cudaEventCreateWithFlags(&ev_pf_h2d_done[0], cudaEventDisableTiming));
         CUDA_CHECK(cudaEventCreateWithFlags(&ev_pf_h2d_done[1], cudaEventDisableTiming));
-        if (max_slots > 1) use_async_pf_stage = false;
+        // Wave 117: keep use_async_pf_stage enabled for max_slots > 1 (+2.19x multi-slot prefill + idle-slab decode cache!)
         if (const char* e = std::getenv("BW_ASYNC_PF_STAGE")) use_async_pf_stage = (atoi(e) != 0);
         if (const char* e = std::getenv("BW_DYNAMIC_RESIDENCY")) use_dynamic_residency = (atoi(e) != 0);
         if (const char* e = std::getenv("BW_VERIFY_T")) { int v = atoi(e); if (v >= 2 && v <= 8) df_verify_T = v; }

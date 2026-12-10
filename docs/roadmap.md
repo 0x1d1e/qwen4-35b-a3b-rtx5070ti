@@ -49,3 +49,18 @@
 - **Receipt (`benchmarks/wave115_paged_kv_dynamic.json`, `ALL_PASS=True`, `BW_CPU_THREADS=12`, `BW_VRAM_CAP_MB=10850`, `BW_RAM_CAP_MB=15360`, `BW_GPU_COLD_PCT=0`)**:
   - Paired A/B (`BW_PAGED_KV=0 -> 1`, both graphed): `B=2` `96.7 -> 96.8 tok/s` (`+0.1%`, `48.4/u`, `32/32 0-DIFF`), `B=4` `145.7 -> 177.1 tok/s` (`+21.5%`, `44.3/u`, `32/32 0-DIFF`), `B=8` `199.6 -> 225.3 tok/s` (`+12.9%`, `28.2/u`, `35.50 ms/step`, `32/32 0-DIFF`), flat `9,734 MiB (59.71%)` VRAM (`+0 MiB`), `12.96–13.33 GiB` RAM, `14.6%–15.7%` mean decode GPU.
   - Live `--serve-batch --max-slots 8` (`READY 8 131072`): solo `24K` prompt PASS (`383.7 pf / 45.3 dec tok/s`), asymmetric concurrent burst (`18K+4K+1K+512`) + mid-flight page reuse (`reuse_a 2K`, `reuse_b 1K`) PASS with **`24/24 0-DIFF`** fragmented-page vs solo parity at `9,764 MiB (59.89%)` peak VRAM (`+30 MiB` for 4 cached `B` graph sets) and `13.39 GiB` RAM.
+
+### Wave 116 (AUDITED / SUBSUMED) — In-Graph Verify Truncation via MoE Routing Masking
+- **Audit**: Strictly subsumed by existing `{4, 6, 8}` `ConfidenceVerifyPolicy` + per-width layer graphs (`g_l_pre` / `g_l_moe`), which skip GDN, QSA, shared expert, and LM head work in addition to cold MoE; `T=2` was already rejected in prior 4-width `{2,4,6,8}` ablation.
+
+### Wave 117 (SHIPPED) — Multi-Slot Staged Async Prefill + Idle-Slab Decode MRU Cache
+- **Change**: Removed obsolete `if (max_slots > 1) use_async_pf_stage = false;` guard in `engines/blackwell_q4km/csrc/engine_iq.cu`, unlocking `d_exp_stage` prefill H2D streaming + decode MRU expert caching for `--serve-batch`.
+- **Receipt (`benchmarks/wave117_multislot_stage_prefill.json`, `ALL_PASS=True`, `BW_CPU_THREADS=12`, `BW_VRAM_CAP_MB=10850`, `BW_RAM_CAP_MB=15360`, `BW_GPU_COLD_PCT=0`)**:
+  - Multi-slot prefill (`max_slots=8`, `READY 8 131072`): `solo_24k` **`383.7 -> 839.3 tok/s` (+118.7% / 2.19x)**, `mix_18k` **`389.3 -> 853.3 tok/s` (+119.2%)**, `mix_4k` **`828.8 tok/s`**, `reuse_a 2K` **`812.7 tok/s`**, `reuse_b 1K` **`813.5 tok/s`**, `24/24 0-DIFF` fragmented parity.
+  - Multi-slot paged decode: `B=2` **`102.4 tok/s`** (`51.2/u`, `19.53ms`), `B=4` **`175.7 tok/s`** (`43.9/u`, `22.76ms`), `B=8` **`228.1 tok/s`** (`28.5/u`, `35.07ms`), all **`32/32 0-DIFF`**, peak VRAM **`9,666–9,706 MiB (59.3%–59.5%)`**, RAM **`13.33–13.77 GiB`**, decode GPU **`15.8%–16.1%`**.
+
+### Wave 118 (AUDITED / NO-OP KEEP) — Register-Resident 128x128 GDN Decode vs Fused Gated Norm
+- **Audit**: `k_gdn_recurrence_iq` already holds `float S[8]` per thread in FP32 registers across the `B`-token loop at `512` CTAs (`7.3` CTAs/SM on 70-SM RTX 5070 Ti); fusing `k_gdn_norm_gate_q8` would collapse grid size to `32` CTAs (`0.45` CTAs/SM). Kept as-is.
+
+### Optimization Track Knowledge Base (`techniques/` + `scripts/techniques_db.py`)
+- Added Markdown-first corpus of kept wins, audited designs, and fail-closed rejections across Waves 1–118 with pure-stdlib SQLite FTS5 BM25 search (`python3 scripts/techniques_db.py build && python3 scripts/techniques_db.py search "<query>" --json`).
