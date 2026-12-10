@@ -1,0 +1,20 @@
+# LookAtMyQuant-14.7GB (`262,144` ctx / `32,768` max gen) on RTX 5070 Ti
+
+- **Branch**: `lookatmyquant-14.7gb-256k`
+- **Model**: `shinmegamiboson/Qwen4-35B-A3B-LookAtMyQuant-14.7GB` (`db52dc24903b`, `14.60 GB` RAM weights + `7.07 GB` flash PLE tables, `88.59%` acc, `0.0495` KL) + `LookAtMyQuant-drafter` (`51.9 MB`).
+- **Strict Caps**: `<= 70%` (`11,412 MiB`) global NVML VRAM, `<= 70%` mean decode GPU util, `<= 15 GiB` (`15,360 MiB`) host RAM, `<= 12` CPU threads, `0-DIFF` greedy parity.
+
+## Wave 0 — Hybrid GDDR7 + UVA Pinned-Host Trellis MoE + Safetensors Mmap Leak Fix
+- **Problem**: Stock `Qwen4CUDAModel` loads all `13.7 GiB` into VRAM (exceeding `11,412 MiB` by `~3+ GiB`), and zero-copy `.numpy()` views into `safetensors` mmaps pinned `14.06 GiB` in `RssFile` (`23.4 GiB` RSS).
+- **Solution**: Split each layer's `rtr3`/`rtr4` slabs in `engines/lamq_blackwell/hybrid_residency.py` into Hot GDDR7 (`144/256` experts) + Cold UVA pinned-host (`112/256` experts) inside the same CUDA-Graph-safe `MoESideGEMV` call (`0.000e+00` bitwise 0-DIFF on L01/L03), copy `.numpy().copy()` to release all 40 `safetensors` mmaps (`23.4 GiB -> 9.8 GiB` RSS), and use UVA `host_q8` KV + Lightning Indexer (`budget=2048`) for native `262,144` context (`13.42 GiB` RSS, `11,155 MiB` global VRAM).
+- **Result**: `32.08 tok/s` pure decode (`23.08` e2e), `71.4%` GPU util, `11,155 MiB` VRAM, `13,746 MiB` RSS (incl. 256K alloc), `0-DIFF=True`.
+
+## Wave 1 — Per-Layer Hot-Expert Residency Packing (`ALL_PASS=True`)
+- **Solution**: Profiled 40-layer × 256-expert routing frequencies across 8 diverse domains (`engines/lamq_blackwell/profile_hot_experts.py` -> `profiles/lamq_14_7gb_hot_experts.json`). Top `144/256` (`56.25%`) experts cover **`96.75%`** of activations (`min 90.91%`, `max 99.23%`).
+- **Result (`benchmarks/wave1_lamq_hot_profile.json`)**:
+  - **Pure decode**: `32.08 -> 44.78 tok/s` (**`+39.6%`**), e2e `23.08 -> 36.25 tok/s` (**`+57.1%`**).
+  - **Speculative `k=3`**: `10.41 -> 18.06 tok/s` (**`+73.5%`**), `0-DIFF=True`.
+  - **Strict caps**: Mean GPU util **`56.9%`** (`<= 70%`), Peak global NVML VRAM **`11,179.1 MiB`** (`68.6% <= 70%`), Host RSS **`13,781.3 MiB`** (`13.46 GiB <= 15 GiB`, incl. full `262,144` ctx alloc), **`ALL_PASS=True`**.
+
+## Wave 2 — Native CUDA FWHT Audit (Rejected for 0-DIFF)
+- **Result (`benchmarks/wave2_lamq_cuda_fwht.json`)**: Enabling `ninja` CUDA FWHT gave `44.78 tok/s` (0% speedup over Triton FWHT) while breaking greedy `0-DIFF` (`False`) between `T=1` and `T=4` verify. Reverted (`ninja` removed) to preserve strict `0-DIFF=True`.

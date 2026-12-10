@@ -38,6 +38,7 @@ def _rss_mib() -> float:
 
 class _NVMLSampler:
     def __init__(self, interval: float = 0.05):
+        import ctypes
         self.interval = interval
         self.utils: list[int] = []
         self.vrams_mib: list[float] = []
@@ -45,11 +46,18 @@ class _NVMLSampler:
         self._thread = None
         self._ok = False
         try:
-            import pynvml
-            pynvml.nvmlInit()
-            self._h = pynvml.nvmlDeviceGetHandleByIndex(0)
-            self._nvml = pynvml
-            self._ok = True
+            class _Util(ctypes.Structure):
+                _fields_ = [("gpu", ctypes.c_uint), ("memory", ctypes.c_uint)]
+            class _Mem(ctypes.Structure):
+                _fields_ = [("total", ctypes.c_ulonglong), ("free", ctypes.c_ulonglong), ("used", ctypes.c_ulonglong)]
+            self._Util, self._Mem = _Util, _Mem
+            nv = ctypes.CDLL("libnvidia-ml.so.1")
+            if nv.nvmlInit_v2() == 0:
+                h = ctypes.c_void_p()
+                if nv.nvmlDeviceGetHandleByIndex_v2(0, ctypes.byref(h)) == 0:
+                    self._nv = nv
+                    self._h = h
+                    self._ok = True
         except Exception:
             self._ok = False
 
@@ -60,12 +68,15 @@ class _NVMLSampler:
         self._thread.start()
 
     def _run(self):
+        import ctypes
         while not self._stop.is_set():
             try:
-                u = self._nvml.nvmlDeviceGetUtilizationRates(self._h).gpu
-                m = self._nvml.nvmlDeviceGetMemoryInfo(self._h).used / (1024 ** 2)
-                self.utils.append(int(u))
-                self.vrams_mib.append(float(m))
+                u = self._Util()
+                m = self._Mem()
+                if self._nv.nvmlDeviceGetUtilizationRates(self._h, ctypes.byref(u)) == 0:
+                    self.utils.append(int(u.gpu))
+                if self._nv.nvmlDeviceGetMemoryInfo(self._h, ctypes.byref(m)) == 0:
+                    self.vrams_mib.append(float(m.used) / (1024 ** 2))
             except Exception:
                 pass
             time.sleep(self.interval)
@@ -116,18 +127,25 @@ def main():
         drafter = Qwen4DrafterCUDA(args.drafter_dir, device="cuda")
         print(f"[drafter] loaded from {args.drafter_dir}", flush=True)
 
-    from transformers import AutoTokenizer
-    tok = AutoTokenizer.from_pretrained(args.model_dir, trust_remote_code=True)
+    from tokenizers import Tokenizer
+    tok = Tokenizer.from_file(str(Path(args.model_dir) / "tokenizer.json"))
     prompt = "Explain why Blackwell sm_120a GPUs benefit from hybrid GDDR7 + UVA pinned-host MoE residency for 256K context windows."
-    prompt_ids = tok.encode(prompt)
+    prompt_ids = tok.encode(prompt).ids
+
+    # Warmup CUDA graphs (8 tokens) so steady-state decode excludes 1-time graph capture
+    _ = list(stream_qwen4_cuda(model, prompt_ids[:8], max_tokens=8, temp=0.0, drafter=None, draft_steps=0))
+    if drafter is not None:
+        _ = list(stream_qwen4_cuda(model, prompt_ids[:8], max_tokens=8, temp=0.0, drafter=drafter, draft_steps=args.draft_steps))
+    torch.cuda.synchronize()
+    torch.cuda.reset_peak_memory_stats()
 
     # 1. Raw greedy decode (draft_steps=0)
     sampler_raw = _NVMLSampler()
     sampler_raw.start()
     t0 = time.perf_counter()
-    raw_ids = []
-    for tid in stream_qwen4_cuda(model, prompt_ids, max_new_tokens=args.gen_tokens, temp=0.0, drafter=None, draft_steps=0):
-        raw_ids.append(int(tid))
+    raw_ids, raw_stats = [], {}
+    for chunk in stream_qwen4_cuda(model, prompt_ids, max_tokens=args.gen_tokens, temp=0.0, drafter=None, draft_steps=0, stats_out=raw_stats):
+        raw_ids.extend(int(x) for x in chunk)
     torch.cuda.synchronize()
     raw_dt = time.perf_counter() - t0
     raw_nvml = sampler_raw.stop()
@@ -143,8 +161,9 @@ def main():
         sampler_spec = _NVMLSampler()
         sampler_spec.start()
         t0 = time.perf_counter()
-        for tid in stream_qwen4_cuda(model, prompt_ids, max_new_tokens=args.gen_tokens, temp=0.0, drafter=drafter, draft_steps=args.draft_steps):
-            spec_ids.append(int(tid))
+        spec_stats = {}
+        for chunk in stream_qwen4_cuda(model, prompt_ids, max_tokens=args.gen_tokens, temp=0.0, drafter=drafter, draft_steps=args.draft_steps, stats_out=spec_stats):
+            spec_ids.extend(int(x) for x in chunk)
         torch.cuda.synchronize()
         spec_dt = time.perf_counter() - t0
         spec_nvml = sampler_spec.stop()
@@ -177,13 +196,14 @@ def main():
         parity_ok
         and peak_vram <= STRICT_VRAM_CAP_MIB
         and rss_now <= STRICT_RAM_CAP_MIB
+        and raw_nvml.get('mean_gpu_util_pct', 100.0) <= 70.0
     )
     receipt = {
         "model_dir": args.model_dir,
         "load_sec": load_sec,
         "load_stats": load_stats,
-        "raw": {"tokens": len(raw_ids), "tok_s": raw_tps, "nvml": raw_nvml},
-        "spec": {"draft_steps": args.draft_steps, "tokens": len(spec_ids), "tok_s": spec_tps, "parity_0diff": parity_ok, "nvml": spec_nvml},
+        "raw": {"tokens": len(raw_ids), "tok_s": raw_tps, "stats": raw_stats, "nvml": raw_nvml},
+        "spec": {"draft_steps": args.draft_steps, "tokens": len(spec_ids), "tok_s": spec_tps, "parity_0diff": parity_ok, "stats": spec_stats if drafter is not None else {}, "nvml": spec_nvml},
         "ctx_256k": ctx256k_stats,
         "peak_vram_mib": round(peak_vram, 1),
         "rss_mib": round(rss_now, 1),

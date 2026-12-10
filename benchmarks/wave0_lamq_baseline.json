@@ -1,0 +1,69 @@
+{
+  "model_dir": "models/Qwen4-35B-A3B-LookAtMyQuant-14.7GB",
+  "load_sec": 8.67,
+  "load_stats": {
+    "expert_vram_bytes": 7152205824,
+    "expert_uva_bytes": 5552340992,
+    "hot_per_layer": 144,
+    "vram_allocated_mib": 8887.3,
+    "vram_reserved_mib": 9062.0,
+    "expert_vram_mib": 6820.9,
+    "expert_uva_mib": 5295.1,
+    "kv_mode": "host_q8",
+    "max_context": 262144,
+    "max_tokens": 32768
+  },
+  "raw": {
+    "tokens": 64,
+    "tok_s": 23.08,
+    "stats": {
+      "prompt_cached_tokens": 0,
+      "prompt_s": 0.8062993740022648,
+      "rounds_s": 1.963805143997888,
+      "decode_tokens": 63,
+      "tokens_per_check": 1.0
+    },
+    "nvml": {
+      "mean_gpu_util_pct": 71.37,
+      "peak_gpu_util_pct": 97.0,
+      "peak_global_vram_mib": 11093.1,
+      "samples": 54
+    }
+  },
+  "spec": {
+    "draft_steps": 3,
+    "tokens": 64,
+    "tok_s": 9.4,
+    "parity_0diff": true,
+    "stats": {
+      "prompt_cached_tokens": 0,
+      "prompt_s": 0.7524998119988595,
+      "rounds_s": 6.049361876001058,
+      "decode_tokens": 63,
+      "tokens_per_check": 1.1666666666666667
+    },
+    "nvml": {
+      "mean_gpu_util_pct": 77.89,
+      "peak_gpu_util_pct": 97.0,
+      "peak_global_vram_mib": 11155.1,
+      "samples": 134
+    }
+  },
+  "ctx_256k": {
+    "allocated_ctx": 262144,
+    "kv_mode": "host_q8",
+    "vram_after_256k_mib": 9522.0,
+    "rss_after_256k_mib": 13745.8
+  },
+  "peak_vram_mib": 11155.1,
+  "rss_mib": 13745.8,
+  "caps": {
+    "vram_mib": 11412,
+    "ram_mib": 15360,
+    "cpu_threads": 12,
+    "max_ctx": 262144,
+    "max_tokens": 32768
+  },
+  "ALL_PASS": false,
+  "sample_text": "\n\nBlackwell sm_120a GPUs benefit from hybrid GDDR7 + UVA pinned-host MoE residency for 256K context windows because the architecture combines high-bandwidth GDDR7 memory with Unified Virtual Addressing"
+}

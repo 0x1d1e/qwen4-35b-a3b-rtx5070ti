@@ -187,71 +187,85 @@ def compute_hot_experts_per_layer(
 
 
 def _patch_moe_for_hybrid(budget: HybridBudget, hot_rankings: list[list[int]], stats_acc: dict[str, Any]):
-    """Temporarily monkey-patch PackedQwen4MoE.__init__ during model load to load slabs on CPU
-    and immediately split into hot VRAM + cold UVA pinned-host slabs without ever spiking VRAM!"""
+    """Mirror PackedQwen4MoE.__init__ exactly, keeping expert codes/scales on CPU and splitting
+    hot->VRAM / cold->UVA pinned host RAM directly into MoESideGEMV without spiking VRAM."""
     orig_init = q4m.PackedQwen4MoE.__init__
 
-    def hybrid_moe_init(self, layer_idx, lt, meta, steering, luts, cfg, device, cold_store=None):
-        # Load raw expert slabs on CPU first (zero VRAM spike!), then build hybrid MoESideGEMV on CUDA!
+    def hybrid_moe_init(self, layer_idx, layer_tensors, layer_meta, steering, luts, cfg, device, cold_store=None):
         self.layer_idx = layer_idx
-        self.H = cfg.hidden_size
-        self.I = cfg.moe_intermediate_size
-        self.E = cfg.num_experts
-        self.top_k = cfg.num_experts_per_tok
-        self.norm_topk = cfg.norm_topk_prob
+        self.cfg = cfg
         self.device = device
+        self.luts = luts
         self.cold_store = cold_store
-        self._fast_moe = False
+        self.is_split = bool(layer_meta.get("is_split", False))
+        pref = f"model.language_model.layers.{layer_idx}"
 
-        # Shared expert + router gate stay in VRAM (tiny, always active every token)
-        lp = f"model.language_model.layers.{layer_idx}.mlp"
-        self.gate_w = steering[f"{lp}.gate.weight"].to(device, dtype=torch.float32)
-        self.shared_gate_w = steering[f"{lp}.shared_expert_gate.weight"].to(device, dtype=torch.float32)
+        self.router_w = steering[f"{pref}.mlp.gate.weight"].to(device=device, dtype=torch.float32).contiguous()
+        self.shared_gate_w = steering[f"{pref}.mlp.shared_expert_gate.weight"].to(device=device, dtype=torch.float32).contiguous()
 
         def _mk_lin(sub: str):
-            lm = meta["linears"][f"mlp.{sub}"]
-            return q4m.PackedQwen4Linear(lt, f"lin.mlp.{sub}", lm["fmt"], lm["shape"], lm["out_rot"], luts, device)
+            info = layer_meta["linears"][sub]
+            td = {k[len(f"lin.{sub}."):]: v for k, v in layer_tensors.items() if k.startswith(f"lin.{sub}.")}
+            return q4m.PackedQwen4Linear(
+                info["fmt"], tuple(info["shape"]), td, luts, device,
+                lora_A=steering.get(f"lora.{layer_idx}.{sub}.A"),
+                lora_B=steering.get(f"lora.{layer_idx}.{sub}.B"),
+                row_scale=steering.get(f"stage4_row_scale.{layer_idx}.{sub}"),
+            )
 
-        self.shared_gate = _mk_lin("shared_expert.gate_proj")
-        self.shared_up = _mk_lin("shared_expert.up_proj")
-        self.shared_down = _mk_lin("shared_expert.down_proj")
-        if (q4m._can_use_dense_stage(self.shared_gate.fmt, self.H, device)
-                and q4m._can_use_dense_stage(self.shared_up.fmt, self.H, device)):
-            self._shared_gu_stage = q4m.FusedPackedStage([self.shared_gate, self.shared_up], device)
-        else:
-            self._shared_gu_stage = None
+        self.shared_gate = _mk_lin("mlp.shared_expert.gate_proj")
+        self.shared_up = _mk_lin("mlp.shared_expert.up_proj")
+        self.shared_down = _mk_lin("mlp.shared_expert.down_proj")
+        self.shared_gu_fused = q4m.FusedPackedStage([self.shared_gate, self.shared_up], device)
 
-        em = meta["experts"]
-        self.gu_fmt = lt["exp.gu.fmt"].numpy()
-        self.gu_slot = lt["exp.gu.slot"].numpy()
-        self.dn_fmt = lt["exp.dn.fmt"].numpy()
-        self.dn_slot = lt["exp.dn.slot"].numpy()
-        self.gu_s_in = lt["exp.gu.s_in"].to(device, dtype=torch.float32) if "exp.gu.s_in" in lt else None
+        self.gu_s_in = layer_tensors["exp.gu.s_in"].to(device=device, dtype=torch.float32).contiguous()
+        self.gu_fmt = layer_tensors["exp.gu.fmt"].numpy().copy()
+        self.dn_fmt = layer_tensors["exp.dn.fmt"].numpy().copy()
+        self.gu_slot = layer_tensors["exp.gu.hot_slot" if self.is_split else "exp.gu.slot"].numpy().copy()
+        self.dn_slot = layer_tensors["exp.dn.hot_slot" if self.is_split else "exp.dn.slot"].numpy().copy()
 
-        # Keep slabs on CPU while unpacking sign bits, then split hot->VRAM / cold->UVA pinned!
-        def _extract_side_cpu(side: str, formats: dict[str, Any]):
-            slabs = {}
+        em = layer_meta["experts"]
+
+        def _side_luts(side, format_ids):
+            overrides = q4m.expert_lut_overrides(side, em[f"{side}_formats"], format_ids, layer_tensors, luts)
+            overrides = {k: v.to(device).contiguous() for k, v in overrides.items()}
+            return luts | overrides if overrides else luts
+
+        self.gu_luts = _side_luts("gu", self.gu_fmt)
+        self.dn_luts = _side_luts("dn", self.dn_fmt)
+
+        self.gu_slabs = {}
+        self.dn_slabs = {}
+        self._disabled_out_rot = {}
+        self.H = int(em["hidden_size"])
+        self.I = int(em["intermediate_size"])
+        self.E = int(len(self.gu_fmt))
+
+        gu_cpu = {}
+        dn_cpu = {}
+        for side, slabs_cpu, fmt_ids, slots, width in (
+            ("gu", gu_cpu, self.gu_fmt, self.gu_slot, 2 * self.I),
+            ("dn", dn_cpu, self.dn_fmt, self.dn_slot, self.H),
+        ):
+            formats, self._disabled_out_rot[side] = q4m.expert_slab_formats(
+                em[f"{side}_formats"], fmt_ids, slots, split=self.is_split,
+            )
             for fmt in formats:
-                pfx = f"exp.{side}.{fmt}"
-                d = {
-                    "codes": lt[f"{pfx}.codes"],
-                    "scales": lt[f"{pfx}.scales"],
-                }
-                if f"{pfx}.s_in_bits" in lt:
-                    d["s_in"] = q4m.unpack_signs_tensor(lt[f"{pfx}.s_in_bits"], self.I if side == "dn" else self.H)
-                if f"{pfx}.s_out_bits" in lt:
-                    d["s_out"] = q4m.unpack_signs_tensor(lt[f"{pfx}.s_out_bits"], self.H if side == "dn" else 2 * self.I)
+                prefix = f"exp.{side}.{fmt}."
+                d = {"codes": layer_tensors[prefix + "codes"]}
                 if fmt == "nvfp4r":
-                    d["block_scales"] = lt[f"{pfx}.block_scales"]
-                    d["outer"] = lt[f"{pfx}.outer"]
-                    d["s_blk"] = lt[f"{pfx}.s_blk"].float()
-                slabs[fmt] = d
-            return slabs
-
-        gu_slabs_cpu = _extract_side_cpu("gu", em["gu_formats"])
-        dn_slabs_cpu = _extract_side_cpu("dn", em["dn_formats"])
-        gu_luts = {f: luts[f] for f in em["gu_formats"] if f in luts}
-        dn_luts = {f: luts[f] for f in em["dn_formats"] if f in luts}
+                    d["block_scales"] = layer_tensors[prefix + "block_scales"]
+                    d["outer"] = layer_tensors[prefix + "outer"]
+                    d["s_blk"] = layer_tensors[prefix + "s_blk"].float()
+                else:
+                    d["scales"] = layer_tensors[prefix + "scales"]
+                    if side == "dn":
+                        bits = layer_tensors[prefix + "s_in_bits"]
+                        d["s_in"] = torch.from_numpy(q4m.unpack_signs_np(bits, self.I)).float()
+                    signs = self._output_signs(side, fmt, layer_tensors.get(prefix + "s_out_bits"), width)
+                    if signs is not None:
+                        d["s_out"] = signs
+                slabs_cpu[fmt] = d
 
         hot_k = budget.hot_experts_per_layer
         hot_eids = set(hot_rankings[layer_idx][:hot_k])
@@ -259,18 +273,14 @@ def _patch_moe_for_hybrid(budget: HybridBudget, hot_rankings: list[list[int]], s
         (
             self._gu_side, self._gu_s_out_all, _, self._gu_s_blk_all, self._gu_out_mask, self._gu_has_nv, gu_st
         ) = build_hybrid_side_slabs(
-            gu_slabs_cpu, gu_luts, self.gu_fmt, self.gu_slot, hot_eids, 2 * self.I, self.H, has_s_in=False, device=device
+            gu_cpu, self.gu_luts, self.gu_fmt, self.gu_slot, hot_eids, 2 * self.I, self.H, has_s_in=False, device=device
         )
         (
             self._dn_side, self._dn_s_out_all, self._dn_s_in_all, self._dn_s_blk_all, self._dn_out_mask, self._dn_has_nv, dn_st
         ) = build_hybrid_side_slabs(
-            dn_slabs_cpu, dn_luts, self.dn_fmt, self.dn_slot, hot_eids, self.H, self.I, has_s_in=True, device=device
+            dn_cpu, self.dn_luts, self.dn_fmt, self.dn_slot, hot_eids, self.H, self.I, has_s_in=True, device=device
         )
         self._fast_moe = True
-        self.gu_slabs = {}
-        self.dn_slabs = {}
-        self.gu_luts = gu_luts
-        self.dn_luts = dn_luts
         stats_acc["expert_vram_bytes"] += gu_st["vram_bytes"] + dn_st["vram_bytes"]
         stats_acc["expert_uva_bytes"] += gu_st["uva_bytes"] + dn_st["uva_bytes"]
         stats_acc["hot_per_layer"] = hot_k
@@ -297,7 +307,7 @@ def load_hybrid_qwen4(
     orig_init, hybrid_init = _patch_moe_for_hybrid(budget, hot_rankings, stats_acc)
     q4m.PackedQwen4MoE.__init__ = hybrid_init
     try:
-        model = q4m.load_qwen4_cuda(model_dir, device=device, kv_mode=budget.kv_mode)
+        model = q4m.Qwen4CUDAModel(model_dir, device=device, kv_mode=budget.kv_mode)
     finally:
         q4m.PackedQwen4MoE.__init__ = orig_init
 
