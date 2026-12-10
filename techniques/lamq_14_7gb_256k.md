@@ -18,3 +18,22 @@
 
 ## Wave 2 — Native CUDA FWHT Audit (Rejected for 0-DIFF)
 - **Result (`benchmarks/wave2_lamq_cuda_fwht.json`)**: Enabling `ninja` CUDA FWHT gave `44.78 tok/s` (0% speedup over Triton FWHT) while breaking greedy `0-DIFF` (`False`) between `T=1` and `T=4` verify. Reverted (`ninja` removed) to preserve strict `0-DIFF=True`.
+
+## Wave 3 — 70-SM RTX 5070 Ti `sm_120a` Triton Autotuning + No-Drafter VRAM Reclaim (`ALL_PASS=True`)
+- **Solution**: Swept `MoESideGEMV` tile configs on our real 70-SM RTX 5070 Ti (`profiles/nvidia-geforce-rtx-5070-ti_sm120_70sm.json`): `[16, 32, 4, 2]` (`62.38 us`) beat the 84-SM RTX 5080 fallback `[16, 32, 2, 1]` (`65.19 us`, `-4.3%`), with `attn_nsplit=28`. Reclaimed `~480 MiB` VRAM by omitting the drafter in raw mode -> `149/256` (`58.2%`) hot experts/layer in GDDR7.
+- **Result (`benchmarks/wave3_lamq_70sm_tuned.json`)**:
+  - **Pure decode**: **`51.81 tok/s`** (`+61.5%` vs Wave 0, `+15.7%` vs Wave 1), e2e **`45.13 tok/s`** (128 tok, `+95.5%` vs Wave 0).
+  - **Strict caps**: Mean GPU util **`69.61%`** (`<= 70%`), Peak global NVML VRAM **`11,181.1 MiB`** (`68.6% <= 70%`), Host RSS **`13,479.6 MiB`** (`13.16 GiB <= 15 GiB`, incl. full `262,144` ctx `host_q8`), **`ALL_PASS=True`**.
+
+## Wave 4 — 40-Layer Non-Uniform Hot-Expert Knapsack Support
+- Implemented greedy marginal-hit-rate knapsack allocator in `engines/lamq_blackwell/hybrid_residency.py` (automatically activated when profile JSON includes per-layer `counts`), reallocating GDDR7 slots from spiky layers to flatter layers at identical VRAM.
+
+## Wave 5 — Chat-Templated Speculative `Qwen4DrafterCUDA` Audit (`k=0..3`)
+- **Result (`benchmarks/wave5_chat_drafter_audit.json`)**: On Qwen4 chat-formatted prompts, `k=0` raw hit `48.09 tok/s` (`51.81 tok/s` with drafter VRAM reclaimed) vs `k=1` `29.22`, `k=2` `23.00`, `k=3` `19.08 tok/s` (all `0-DIFF=True`, `1.17–1.19 tok/check`). Multi-token verify increases distinct cold UVA expert fetches per round, so raw no-drafter is `2.5–2.7x` faster and frees `~480 MiB` VRAM.
+
+## Wave 6 — Long-Context `262,144` Stress Test & Live `serve_lamq.py` HTTP Verification (`ALL_PASS=True`)
+- **Result (`benchmarks/wave6_long_context_256k.json`)**:
+  - `2,048`-tok prefill (`prefill_chunk=256`): `93.7 tok/s`, peak VRAM **`11,247.1 MiB`** (`69.0% <= 70%`), RSS **`10,709.6 MiB`**.
+  - Full **`262,144`** context allocation (`kv_mode=host_q8`, `uses_uva_host=True`): global NVML VRAM **`10,875.1 MiB`** (`66.7%`), RSS **`13,429.6 MiB`** (`13.11 GiB <= 15 GiB`), **`ALL_PASS=True`**.
+  - Live HTTP smoke test passed on `/health`, `/v1/models`, and `/v1/chat/completions` (`max_context=262144`, `max_tokens=32768`).
+  - **Next optimization target (Wave 7)**: Expert-grouped prefill batching (fetch each cold UVA expert once per `512`-tok chunk instead of once per `64`-tok micro-slice -> projected `5–8x` prefill speedup).

@@ -159,7 +159,7 @@ def main():
     ap.add_argument("--model-dir", default="models/Qwen4-35B-A3B-LookAtMyQuant-14.7GB")
     ap.add_argument("--drafter-dir", default=None)
     ap.add_argument("--profile", default="profiles/lamq_14_7gb_hot_experts.json")
-    ap.add_argument("--vram-target-mib", type=int, default=9500)
+    ap.add_argument("--vram-target-mib", type=int, default=9750)
     ap.add_argument("--kv-mode", default="host_q8")
     args = ap.parse_args()
 

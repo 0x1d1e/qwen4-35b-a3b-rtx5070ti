@@ -49,13 +49,37 @@ class HybridBudget:
     profile_path: str | None = None   # Optional JSON: {"layers": [[eid_most_hot, ...], ...]}
 
 
-def _load_hot_rankings(profile_path: str | None, n_layers: int, n_experts: int) -> list[list[int]]:
+def _load_hot_rankings(
+    profile_path: str | None, n_layers: int, n_experts: int, total_hot_budget: int | None = None
+) -> tuple[list[list[int]], list[int] | None]:
     if profile_path and Path(profile_path).is_file():
         data = json.loads(Path(profile_path).read_text())
         layers = data.get("layers", [])
+        counts = data.get("counts", None)
         if len(layers) == n_layers:
-            return [list(map(int, r)) for r in layers]
-    return [list(range(n_experts)) for _ in range(n_layers)]
+            rankings = [list(map(int, r)) for r in layers]
+            if counts is not None and len(counts) == n_layers and total_hot_budget is not None:
+                # Greedy marginal-hit-rate knapsack across all 40 layers (exact same total VRAM!)
+                alloc = [0] * n_layers
+                import heapq
+                heap = []
+                for li in range(n_layers):
+                    c = counts[li]
+                    tot = max(sum(c), 1)
+                    heapq.heappush(heap, (-(c[rankings[li][0]] / tot), li, 0))
+                rem = min(total_hot_budget, n_layers * n_experts)
+                while rem > 0 and heap:
+                    neg_gain, li, idx = heapq.heappop(heap)
+                    alloc[li] = idx + 1
+                    rem -= 1
+                    nxt = idx + 1
+                    if nxt < n_experts:
+                        c = counts[li]
+                        tot = max(sum(c), 1)
+                        heapq.heappush(heap, (-(c[rankings[li][nxt]] / tot), li, nxt))
+                return rankings, alloc
+            return rankings, None
+    return [list(range(n_experts)) for _ in range(n_layers)], None
 
 
 def build_hybrid_side_slabs(
@@ -186,7 +210,7 @@ def compute_hot_experts_per_layer(
     return max(0, min(n_experts, hot))
 
 
-def _patch_moe_for_hybrid(budget: HybridBudget, hot_rankings: list[list[int]], stats_acc: dict[str, Any]):
+def _patch_moe_for_hybrid(budget: HybridBudget, hot_rankings: list[list[int]], hot_alloc: list[int] | None, stats_acc: dict[str, Any]):
     """Mirror PackedQwen4MoE.__init__ exactly, keeping expert codes/scales on CPU and splitting
     hot->VRAM / cold->UVA pinned host RAM directly into MoESideGEMV without spiking VRAM."""
     orig_init = q4m.PackedQwen4MoE.__init__
@@ -267,7 +291,7 @@ def _patch_moe_for_hybrid(budget: HybridBudget, hot_rankings: list[list[int]], s
                         d["s_out"] = signs
                 slabs_cpu[fmt] = d
 
-        hot_k = budget.hot_experts_per_layer
+        hot_k = hot_alloc[layer_idx] if hot_alloc is not None else budget.hot_experts_per_layer
         hot_eids = set(hot_rankings[layer_idx][:hot_k])
 
         (
@@ -283,9 +307,21 @@ def _patch_moe_for_hybrid(budget: HybridBudget, hot_rankings: list[list[int]], s
         self._fast_moe = True
         stats_acc["expert_vram_bytes"] += gu_st["vram_bytes"] + dn_st["vram_bytes"]
         stats_acc["expert_uva_bytes"] += gu_st["uva_bytes"] + dn_st["uva_bytes"]
-        stats_acc["hot_per_layer"] = hot_k
+        stats_acc["hot_per_layer"] = (round(sum(hot_alloc)/len(hot_alloc), 1) if hot_alloc is not None else hot_k)
+        if hot_alloc is not None:
+            stats_acc["hot_knapsack_minmax"] = [min(hot_alloc), max(hot_alloc)]
 
     return orig_init, hybrid_moe_init
+
+
+def _ensure_5070ti_tuning() -> str | None:
+    if os.environ.get("LAMQ_TUNING"):
+        return os.environ["LAMQ_TUNING"]
+    cand = Path(__file__).resolve().parents[2] / "profiles" / "nvidia-geforce-rtx-5070-ti_sm120_70sm.json"
+    if cand.is_file():
+        os.environ["LAMQ_TUNING"] = str(cand)
+        return str(cand)
+    return None
 
 
 def load_hybrid_qwen4(
@@ -295,16 +331,17 @@ def load_hybrid_qwen4(
 ) -> tuple[q4m.Qwen4CUDAModel, dict[str, Any]]:
     """Load Qwen4-35B-A3B-LookAtMyQuant-14.7GB strictly within RTX 5070 Ti caps."""
     budget = budget or HybridBudget()
+    tuning_file = _ensure_5070ti_tuning()
     torch.set_num_threads(min(budget.cpu_threads, STRICT_CPU_THREADS))
     os.environ["OMP_NUM_THREADS"] = str(min(budget.cpu_threads, STRICT_CPU_THREADS))
 
     if budget.hot_experts_per_layer is None:
         budget.hot_experts_per_layer = compute_hot_experts_per_layer(budget.vram_target_mib)
 
-    hot_rankings = _load_hot_rankings(budget.profile_path, n_layers=40, n_experts=256)
+    hot_rankings, hot_alloc = _load_hot_rankings(budget.profile_path, n_layers=40, n_experts=256, total_hot_budget=budget.hot_experts_per_layer * 40)
     stats_acc: dict[str, Any] = {"expert_vram_bytes": 0, "expert_uva_bytes": 0, "hot_per_layer": budget.hot_experts_per_layer}
 
-    orig_init, hybrid_init = _patch_moe_for_hybrid(budget, hot_rankings, stats_acc)
+    orig_init, hybrid_init = _patch_moe_for_hybrid(budget, hot_rankings, hot_alloc, stats_acc)
     q4m.PackedQwen4MoE.__init__ = hybrid_init
     try:
         model = q4m.Qwen4CUDAModel(model_dir, device=device, kv_mode=budget.kv_mode)
@@ -322,5 +359,6 @@ def load_hybrid_qwen4(
         "kv_mode": budget.kv_mode,
         "max_context": budget.max_context,
         "max_tokens": budget.max_tokens,
+        "tuning_file": tuning_file,
     })
     return model, stats_acc

@@ -1,0 +1,29 @@
+{
+  "prompt_tokens": 37,
+  "results": {
+    "k=0": {
+      "decode_tok_s": 48.09,
+      "e2e_tok_s": 38.63,
+      "tokens_per_check": 1.0,
+      "parity_0diff": true
+    },
+    "k=1": {
+      "decode_tok_s": 29.22,
+      "e2e_tok_s": 26.1,
+      "tokens_per_check": 1.173,
+      "parity_0diff": true
+    },
+    "k=2": {
+      "decode_tok_s": 23.0,
+      "e2e_tok_s": 21.04,
+      "tokens_per_check": 1.188,
+      "parity_0diff": true
+    },
+    "k=3": {
+      "decode_tok_s": 19.08,
+      "e2e_tok_s": 17.76,
+      "tokens_per_check": 1.188,
+      "parity_0diff": true
+    }
+  }
+}
