@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Wave 106: On-Policy Coding-Tuned DFlash2 QAT Distillation & Q4_0 Re-Quantization.
+"""Wave 107: Large-Scale On-Policy + Top-K Soft-KL DFlash2 Coding Distillation.
 
 Single canonical implementation of:
   1. Q4IQCodec: binary reader/writer for Q4IQ v1 files + vectorized Q4_0 / Q8_0 codecs.
-  2. q4_0_ste: exact bit-matched GPU Straight-Through Estimator for GGML Q4_0 (0.000 export drop).
+  2. q4_0_ste: exact bit-matched GPU Straight-Through Estimator for GGML Q4_0.
   3. DFlash2Model: exact 5-layer PyTorch implementation matching engines/blackwell_q4km.
-  4. Pre-training parity gate + QAT AdamW distillation + post-quantization validation gate.
+  4. TRC1/TRC2 trace loader + teacher-argmax parity gate + Top-K Soft-KL distillation.
 """
 import argparse
 import json
@@ -21,7 +21,8 @@ import torch.nn.functional as F
 
 Q4IQ_MAGIC = 0x31514934514E434E  # "NCNQ4IQ1"
 Q4IQ_VERSION = 1
-TRACE_MAGIC = 0x54524331  # "TRC1"
+TRACE_MAGIC_V1 = 0x54524331  # "TRC1" (ids + taps)
+TRACE_MAGIC_V2 = 0x54524332  # "TRC2" (ids + taps + final_h)
 
 GGML_TYPE_F32 = 0
 GGML_TYPE_F16 = 1
@@ -47,13 +48,12 @@ UNTOUCHED_TENSOR_NAMES = {"sel.hproj", "sel.pred_cb", "sel.succ_cb"}
 # Canonical Q4_0 / Q8_0 / Q4IQ Binary Codec + Exact STE Fake-Quant
 # ============================================================================
 def dequantize_q4_0_bytes(raw: bytes, shape: tuple[int, ...]) -> torch.Tensor:
-    """Dequantize GGML Q4_0 (18 bytes per 32 weights) to float32 tensor of `shape`."""
     numel = math.prod(shape)
     assert numel % 32 == 0, f"Q4_0 numel {numel} not divisible by 32"
     n_blk = numel // 32
     arr = np.frombuffer(raw, dtype=np.uint8).reshape(n_blk, 18)
-    d = arr[:, :2].copy().view(np.float16).astype(np.float32)  # [n_blk, 1]
-    qs = arr[:, 2:]  # [n_blk, 16]
+    d = arr[:, :2].copy().view(np.float16).astype(np.float32)
+    qs = arr[:, 2:]
     lo = (qs & 0x0F).astype(np.float32) - 8.0
     hi = ((qs >> 4) & 0x0F).astype(np.float32) - 8.0
     w = np.concatenate([lo, hi], axis=1) * d
@@ -61,7 +61,6 @@ def dequantize_q4_0_bytes(raw: bytes, shape: tuple[int, ...]) -> torch.Tensor:
 
 
 def quantize_q4_0_bytes(w: torch.Tensor) -> bytes:
-    """Quantize float/bf16 tensor to GGML Q4_0 (18 bytes per 32 weights)."""
     wf = w.detach().to(torch.float32).cpu().contiguous().numpy().reshape(-1, 32)
     idx = np.argmax(np.abs(wf), axis=1)
     max_signed = wf[np.arange(wf.shape[0]), idx]
@@ -77,7 +76,6 @@ def quantize_q4_0_bytes(w: torch.Tensor) -> bytes:
 
 
 def q4_0_ste(w: torch.Tensor) -> torch.Tensor:
-    """Exact bit-matched Straight-Through Estimator for GGML Q4_0 on CPU/CUDA."""
     with torch.no_grad():
         wf = w.float().reshape(-1, 32)
         idx = wf.abs().argmax(dim=1, keepdim=True)
@@ -90,7 +88,6 @@ def q4_0_ste(w: torch.Tensor) -> torch.Tensor:
 
 
 def dequantize_q8_0_bytes(raw: bytes, shape: tuple[int, ...]) -> torch.Tensor:
-    """Dequantize GGML Q8_0 (34 bytes per 32 weights) to bfloat16 tensor of `shape`."""
     numel = math.prod(shape)
     assert numel % 32 == 0, f"Q8_0 numel {numel} not divisible by 32"
     n_blk = numel // 32
@@ -102,8 +99,6 @@ def dequantize_q8_0_bytes(raw: bytes, shape: tuple[int, ...]) -> torch.Tensor:
 
 
 class Q4IQCodec:
-    """Reader/writer for Q4IQ v1 files."""
-
     HEADER_FMT = "<QIIQQ"
     HEADER_SIZE = struct.calcsize(HEADER_FMT)
     ENTRY_FMT = "<128sQQII4q"
@@ -214,6 +209,27 @@ def grouped_conv(x: torch.Tensor, coeffs: torch.Tensor, base: torch.Tensor, side
     x_prev = F.pad(x[:, :-1, :], (0, 0, 1, 0))
     y = y + (base[side, 1].float() + c1.float()) * x_prev.float()
     return y.to(x.dtype)
+
+
+def topk_soft_kl_loss(
+    student_logits: torch.Tensor,  # [M, 7, V]
+    teacher_logits: torch.Tensor,  # [M, 7, V]
+    topk: int = 32,
+    temp: float = 1.0,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Exact full-vocab student log-softmax evaluated on teacher's top-K support.
+    Returns (kl_per_pos [M, 7], teacher_argmax [M, 7]).
+    """
+    with torch.no_grad():
+        t_vals, t_idx = torch.topk(teacher_logits.float(), k=topk, dim=-1)  # [M, 7, K]
+        t_probs = F.softmax(t_vals / temp, dim=-1)
+        t_logp = F.log_softmax(t_vals / temp, dim=-1)
+        t_argmax = t_idx[..., 0]
+    s_scaled = student_logits.float() / temp
+    s_lse = torch.logsumexp(s_scaled, dim=-1, keepdim=True)  # [M, 7, 1]
+    s_logp_k = s_scaled.gather(-1, t_idx) - s_lse  # [M, 7, K]
+    kl = (t_probs * (t_logp - s_logp_k)).sum(dim=-1) * (temp * temp)
+    return kl, t_argmax
 
 
 class DFlash2Layer(nn.Module):
@@ -360,7 +376,7 @@ class DFlash2Model(nn.Module):
 
 
 # ============================================================================
-# Trace Dataset Loader & Evaluation
+# Trace Dataset Loader (TRC1 & TRC2) & Evaluation
 # ============================================================================
 def load_traces(path: str) -> list[dict]:
     traces = []
@@ -370,17 +386,35 @@ def load_traces(path: str) -> list[dict]:
             if not hdr:
                 break
             magic, n = struct.unpack("<II", hdr)
-            assert magic == TRACE_MAGIC, f"Bad trace magic {hex(magic)}"
+            assert magic in (TRACE_MAGIC_V1, TRACE_MAGIC_V2), f"Bad trace magic {hex(magic)}"
             ids = np.frombuffer(f.read(n * 4), dtype=np.int32).copy()
             taps_u16 = np.frombuffer(f.read(n * 10240 * 2), dtype=np.uint16).reshape(n, 10240).copy()
-            if n >= 32:  # skip tiny 1-token flush records
-                traces.append({"n": n, "ids": ids, "taps_u16": taps_u16})
+            final_h_u16 = None
+            if magic == TRACE_MAGIC_V2:
+                final_h_u16 = np.frombuffer(f.read(n * HIDDEN_SIZE * 2), dtype=np.uint16).reshape(n, HIDDEN_SIZE).copy()
+            if n >= 32:
+                traces.append({"n": n, "ids": ids, "taps_u16": taps_u16, "final_h_u16": final_h_u16})
     return traces
 
 
 def build_block_embeds(embed_w: torch.Tensor, anchor_ids: torch.Tensor, mask_embed: torch.Tensor) -> torch.Tensor:
     M = anchor_ids.shape[0]
     return torch.cat([embed_w[anchor_ids].unsqueeze(1), mask_embed.view(1, 1, HIDDEN_SIZE).expand(M, 7, -1)], dim=1)
+
+
+@torch.no_grad()
+def verify_teacher_final_h(tr: dict, lm_head_w: torch.Tensor, device: str) -> float:
+    """Verify final_h[t] @ lm_head.T argmax matches on-policy generated ids[t+1]."""
+    if tr["final_h_u16"] is None or tr["n"] < 128:
+        return -1.0
+    # Check generated tail (last 200 tokens where prompt ended and greedy generation ran)
+    n = tr["n"]
+    s = max(64, n - 200)
+    fh = torch.from_numpy(tr["final_h_u16"][s : n - 1]).view(torch.bfloat16).to(device)
+    logits = F.linear(fh, lm_head_w)
+    preds = logits.argmax(dim=-1).cpu().numpy()
+    tgts = tr["ids"][s + 1 : n]
+    return float((preds == tgts).mean())
 
 
 @torch.no_grad()
@@ -451,17 +485,20 @@ def main():
     ap.add_argument("--base-dflash", default="models/DFlash2/dflash2_q4.q4iq")
     ap.add_argument("--target-model", default="models/Qwen4-35B-A3B-Cyber-Q4_K_M/cyber_q4km.q4iq")
     ap.add_argument("--out-dflash", default="models/DFlash2/dflash2_coding_q4.q4iq")
-    ap.add_argument("--steps", type=int, default=800)
+    ap.add_argument("--steps", type=int, default=1600)
     ap.add_argument("--blocks-per-step", type=int, default=24)
     ap.add_argument("--ctx-chunk", type=int, default=512)
-    ap.add_argument("--lr", type=float, default=8e-5)
-    ap.add_argument("--wd", type=float, default=0.01)
+    ap.add_argument("--lr", type=float, default=1.5e-4)
+    ap.add_argument("--wd", type=float, default=0.0)
     ap.add_argument("--pos-gamma", type=float, default=0.82)
-    ap.add_argument("--eval-every", type=int, default=100)
-    ap.add_argument("--on-policy-count", type=int, default=20, help="First K traces are on-policy generations (3x sampling weight)")
+    ap.add_argument("--kl-alpha", type=float, default=0.7, help="Weight on Top-K Soft-KL vs hard CE when TRC2 final_h is present")
+    ap.add_argument("--kl-topk", type=int, default=32)
+    ap.add_argument("--kl-temp", type=float, default=1.0)
+    ap.add_argument("--eval-every", type=int, default=200)
+    ap.add_argument("--on-policy-count", type=int, default=50, help="First K traces are on-policy generations (2.5x sampling weight)")
     ap.add_argument("--no-qat", action="store_true")
-    ap.add_argument("--bf16-only", action="store_true", help="Freeze all Q4_0 weights; train only BF16 aconv/mconv/norms (0 quantization noise)")
-    ap.add_argument("--on-policy-only", action="store_true", help="Train strictly on first --on-policy-count target-generated traces")
+    ap.add_argument("--bf16-only", action="store_true", help="Freeze all Q4_0 weights; train only BF16 aconv/mconv/norms")
+    ap.add_argument("--on-policy-only", action="store_true")
     ap.add_argument("--anchor-wd", type=float, default=0.05, help="L2 proximal regularization toward stock weights")
     ap.add_argument("--seed", type=int, default=42)
     args = ap.parse_args()
@@ -472,12 +509,12 @@ def main():
     t0 = time.time()
 
     traces = load_traces(args.traces)
-    # Stratified split: hold out 4 on-policy traces + 5 repo code traces for val
+    has_trc2 = all(t["final_h_u16"] is not None for t in traces)
     rng = np.random.default_rng(args.seed)
     onp_idx = list(range(min(args.on_policy_count, len(traces))))
     off_idx = [] if args.on_policy_only else list(range(len(onp_idx), len(traces)))
-    val_onp = set(rng.choice(onp_idx, size=min(4, max(1, len(onp_idx) // 5)), replace=False).tolist())
-    val_off = set(rng.choice(off_idx, size=min(5, max(1, len(off_idx) // 6)), replace=False).tolist()) if off_idx else set()
+    val_onp = set(rng.choice(onp_idx, size=min(8, max(2, len(onp_idx) // 6)), replace=False).tolist())
+    val_off = set(rng.choice(off_idx, size=min(8, max(2, len(off_idx) // 10)), replace=False).tolist()) if off_idx else set()
     val_idx = val_onp | val_off
 
     pool_idx = onp_idx if args.on_policy_only else list(range(len(traces)))
@@ -485,8 +522,9 @@ def main():
     val_onp_traces = [traces[i] for i in sorted(val_onp)]
     val_all_traces = [traces[i] for i in sorted(val_idx)]
     print(
-        f"[train] {len(traces)} traces ({sum(t['n'] for t in traces)} tok) | "
-        f"train={len(train_traces)} | val_onp={len(val_onp_traces)} val_all={len(val_all_traces)} | QAT={not args.no_qat}",
+        f"[train] {len(traces)} traces ({sum(t['n'] for t in traces)} tok) | TRC2={has_trc2} | "
+        f"train={len(train_traces)} | val_onp={len(val_onp_traces)} val_all={len(val_all_traces)} | "
+        f"QAT={not args.no_qat and not args.bf16_only} bf16_only={args.bf16_only}",
         flush=True,
     )
 
@@ -495,7 +533,13 @@ def main():
     lm_head_w = tgt_codec.read_tensor("lm_head", torch.bfloat16).to(device)
     mask_embed = embed_w[DF_MASK_TOKEN_ID].clone()
 
-    model, df_codec = DFlash2Model.from_q4iq(args.base_dflash, device=device, use_qat=(not args.no_qat))
+    if has_trc2 and val_onp_traces:
+        tm = verify_teacher_final_h(val_onp_traces[0], lm_head_w, device)
+        print(f"[gate] TEACHER final_h argmax match on on-policy tail: {tm*100:.2f}%", flush=True)
+        if tm < 0.90:
+            raise RuntimeError(f"TEACHER final_h PARITY GATE FAILED: {tm*100:.2f}% < 90%!")
+
+    model, df_codec = DFlash2Model.from_q4iq(args.base_dflash, device=device, use_qat=(not args.no_qat and not args.bf16_only))
 
     base_onp = evaluate_model(model, val_onp_traces, embed_w, lm_head_w, mask_embed, device)
     base_all = evaluate_model(model, val_all_traces, embed_w, lm_head_w, mask_embed, device)
@@ -518,13 +562,13 @@ def main():
 
     trainable_params = [(n_p, p) for n_p, p in model.named_parameters() if p.requires_grad]
     stock_anchor = {n_p: p.detach().clone() for n_p, p in trainable_params}
-    print(f"[train] Trainable params: {sum(p.numel() for _, p in trainable_params)/1e6:.2f}M (bf16_only={args.bf16_only}, anchor_wd={args.anchor_wd})", flush=True)
+    print(f"[train] Trainable params: {sum(p.numel() for _, p in trainable_params)/1e6:.2f}M (anchor_wd={args.anchor_wd}, kl_alpha={args.kl_alpha})", flush=True)
 
     pos_weights = torch.tensor([args.pos_gamma ** k for k in range(7)], dtype=torch.float32, device=device)
     pos_weights = pos_weights / pos_weights.mean()
 
     optimizer = torch.optim.AdamW([p for _, p in trainable_params], lr=args.lr, weight_decay=args.wd, betas=(0.9, 0.95))
-    warmup_steps = max(30, args.steps // 12)
+    warmup_steps = max(40, args.steps // 12)
 
     def lr_lambda(step: int) -> float:
         if step < warmup_steps:
@@ -534,8 +578,7 @@ def main():
 
     scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
 
-    # 3x sampling weight on on-policy target generations
-    tr_weights = np.array([(3.0 if is_onp else 1.0) * max(1, t["n"] - 24) for is_onp, t in train_traces], dtype=np.float64)
+    tr_weights = np.array([(2.5 if is_onp else 1.0) * max(1, t["n"] - 24) for is_onp, t in train_traces], dtype=np.float64)
     tr_weights /= tr_weights.sum()
 
     best_score = base_onp["expected_acc"]
@@ -544,8 +587,8 @@ def main():
 
     for step in range(1, args.steps + 1):
         model.train()
-        _, tr = train_traces[int(rng.choice(len(train_traces), p=tr_weights))]
-        n, ids, taps_u16 = tr["n"], tr["ids"], tr["taps_u16"]
+        is_onp, tr = train_traces[int(rng.choice(len(train_traces), p=tr_weights))]
+        n, ids, taps_u16, fh_u16 = tr["n"], tr["ids"], tr["taps_u16"], tr["final_h_u16"]
         if n - 8 > args.ctx_chunk:
             win_start = int(rng.integers(0, n - 8 - args.ctx_chunk))
             win_end = win_start + args.ctx_chunk
@@ -568,17 +611,26 @@ def main():
         optimizer.zero_grad(set_to_none=True)
         with torch.amp.autocast("cuda", dtype=torch.bfloat16):
             h = model.forward_blocks(taps_sub, ctx_pos, blk_emb, ctx_lens, abs_pos)
-            logits = F.linear(h, lm_head_w)
-            per_tok = F.cross_entropy(
-                logits.reshape(-1, logits.shape[-1]).float(), tgts.reshape(-1), reduction="none"
-            ).view(-1, 7)
-            loss = (per_tok * pos_weights[None, :]).mean()
+            logits = F.linear(h, lm_head_w)  # [M, 7, V]
+            if fh_u16 is not None and args.kl_alpha > 0.0:
+                fh_blk = torch.from_numpy(np.stack([fh_u16[t : t + 7] for t in anchors])).view(torch.bfloat16).to(device)
+                with torch.no_grad():
+                    t_logits = F.linear(fh_blk, lm_head_w)  # [M, 7, V]
+                kl_tok, t_argmax = topk_soft_kl_loss(logits, t_logits, topk=args.kl_topk, temp=args.kl_temp)
+                # On-policy traces supervise hard CE on actual generated ids; code-prefill traces supervise on teacher argmax!
+                ce_tgts = tgts if is_onp else t_argmax
+                ce_tok = F.cross_entropy(logits.reshape(-1, logits.shape[-1]).float(), ce_tgts.reshape(-1), reduction="none").view(-1, 7)
+                loss = args.kl_alpha * (kl_tok * pos_weights[None, :]).mean() + (1.0 - args.kl_alpha) * (ce_tok * pos_weights[None, :]).mean()
+            else:
+                ce_tok = F.cross_entropy(logits.reshape(-1, logits.shape[-1]).float(), tgts.reshape(-1), reduction="none").view(-1, 7)
+                loss = (ce_tok * pos_weights[None, :]).mean()
+
             if args.anchor_wd > 0.0:
                 reg = sum((p - stock_anchor[n_p]).pow(2).mean() for n_p, p in trainable_params) / len(trainable_params)
                 loss = loss + args.anchor_wd * reg
 
         loss.backward()
-        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        torch.nn.utils.clip_grad_norm_([p for _, p in trainable_params], 1.0)
         optimizer.step()
         scheduler.step()
         running_loss += float(loss.item())
@@ -593,7 +645,7 @@ def main():
                 f"[step {step:4d}/{args.steps}] loss={avg_l:.4f} | "
                 f"onp_acc={vm_onp['expected_acc']:.3f} (base {base_onp['expected_acc']:.3f}) | "
                 f"all_acc={vm_all['expected_acc']:.3f} (base {base_all['expected_acc']:.3f}) "
-                f"val_l={vm_all['val_loss']:.3f} lr={lr_now:.2e} t={time.time()-t0:.1f}s",
+                f"val_l={vm_onp['val_loss']:.3f} lr={lr_now:.2e} t={time.time()-t0:.1f}s",
                 flush=True,
             )
             if vm_onp["expected_acc"] > best_score:
@@ -601,7 +653,7 @@ def main():
                 best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
 
     model.load_state_dict({k: v.to(device) for k, v in best_state.items()})
-    print(f"[export] Best QAT on-policy E[acc]={best_score:.3f} (vs stock {base_onp['expected_acc']:.3f}). Writing {args.out_dflash}...", flush=True)
+    print(f"[export] Best on-policy E[acc]={best_score:.3f} (vs stock {base_onp['expected_acc']:.3f}). Writing {args.out_dflash}...", flush=True)
     exp_state = model.export_state_for_q4iq()
     if args.bf16_only:
         exp_state = {k: v for k, v in exp_state.items() if k not in Q4_TENSOR_NAMES}

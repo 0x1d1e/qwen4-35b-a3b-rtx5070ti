@@ -68,5 +68,13 @@ class TestDFlash2Q4Codec(unittest.TestCase):
         max_diff = (w_ste - w_codec).abs().max().item()
         self.assertEqual(max_diff, 0.0, f"STE Q4_0 diverged from binary codec: max_diff={max_diff}")
 
+
+    def test_topk_soft_kl_zero_on_identical(self):
+        torch.manual_seed(3)
+        logits = torch.randn(4, 7, 128, dtype=torch.float32) * 2.0
+        kl, am = df.topk_soft_kl_loss(logits, logits, topk=128, temp=1.0)
+        self.assertLess(kl.abs().max().item(), 1e-4)
+        self.assertTrue(torch.equal(am, logits.argmax(dim=-1)))
+
 if __name__ == "__main__":
     unittest.main()

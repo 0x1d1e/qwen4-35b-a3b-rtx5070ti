@@ -2830,6 +2830,7 @@ struct Qwen4IQEngine {
     }
 
     // Defined right below in global scope (tiny 20-line kernel)
+    void compute_output_hc_hidden(const __nv_bfloat16* norm_src, int lm_B, block_q8_1* out_q8);
     void launch_output_hc_and_lmhead(const __nv_bfloat16* norm_src, int lm_B);
     void launch_acc_exp_hist(int layer, int B);
     void enable_expert_profiler() {
@@ -3335,9 +3336,10 @@ struct Qwen4IQEngine {
         reset_state();
         int N = (int)ids.size();
         int df_win_start = std::max(0, N - DF_SLIDING_WIN);
-        std::vector<uint16_t> df_taps_host;
+        std::vector<uint16_t> df_taps_host, df_final_h_host;
         if (df_trace_fp && has_dflash) {
             df_taps_host.resize((size_t)N * 10240);
+            df_final_h_host.resize((size_t)N * HIDDEN_SIZE);
         }
         for (int p = 0; p < N; p += pf_chunk) {
             int B = std::min(pf_chunk, N - p);
@@ -3346,8 +3348,11 @@ struct Qwen4IQEngine {
             CUDA_CHECK(cudaMemcpyAsync(d_tok_ids, ids.data() + p, B * sizeof(int64_t), cudaMemcpyHostToDevice, stream));
             forward_target_body(B, false, sparse, nullptr, p, is_last);
             if (df_trace_fp && has_dflash) {
+                compute_output_hc_hidden(d_normed, B, nullptr);
                 CUDA_CHECK(cudaMemcpyAsync(df_taps_host.data() + (size_t)p * 10240, d_df_taps,
                                            (size_t)B * 10240 * sizeof(uint16_t), cudaMemcpyDeviceToHost, stream));
+                CUDA_CHECK(cudaMemcpyAsync(df_final_h_host.data() + (size_t)p * HIDDEN_SIZE, d_mixed,
+                                           (size_t)B * HIDDEN_SIZE * sizeof(uint16_t), cudaMemcpyDeviceToHost, stream));
                 CUDA_CHECK(cudaStreamSynchronize(stream));
             }
             if (has_dflash && p + B > df_win_start) {
@@ -3365,12 +3370,13 @@ struct Qwen4IQEngine {
         CUDA_CHECK(cudaMemcpyAsync(&next_tok, d_out_ids, sizeof(int64_t), cudaMemcpyDeviceToHost, stream));
         CUDA_CHECK(cudaStreamSynchronize(stream));
         if (df_trace_fp && has_dflash && N > 0) {
-            uint32_t hdr[2] = {0x54524331u, (uint32_t)N};
+            uint32_t hdr[2] = {0x54524332u, (uint32_t)N};
             std::vector<int32_t> t32(N);
             for (int i = 0; i < N; ++i) t32[i] = (int32_t)ids[i];
             fwrite(hdr, sizeof(uint32_t), 2, df_trace_fp);
             fwrite(t32.data(), sizeof(int32_t), N, df_trace_fp);
             fwrite(df_taps_host.data(), sizeof(uint16_t), (size_t)N * 10240, df_trace_fp);
+            fwrite(df_final_h_host.data(), sizeof(uint16_t), (size_t)N * HIDDEN_SIZE, df_trace_fp);
             fflush(df_trace_fp);
         }
         populate_stage_decode_cache();
@@ -3779,11 +3785,15 @@ __global__ void __launch_bounds__(256) k_out_hc_silu_256(
     out_bf[(size_t)b * 256 + tid] = __float2bfloat16(silu_f32(in_f32[(size_t)b * 256 + tid] * 0.25f));
 }
 
-void Qwen4IQEngine::launch_output_hc_and_lmhead(const __nv_bfloat16* norm_src, int lm_B) {
+void Qwen4IQEngine::compute_output_hc_hidden(const __nv_bfloat16* norm_src, int lm_B, block_q8_1* out_q8) {
     matmul_iq(w_out_hc_down, norm_src, nullptr, d_hc_down_inj_f32, lm_B, true, false, true);
     k_out_hc_silu_256<<<lm_B, 256, 0, stream>>>(d_hc_down_inj_f32, d_hc_down);
     matmul_iq(w_out_hc_up, d_hc_down, nullptr, d_hc_up, lm_B, false, false, true);
-    k_hc_mix_finalize_q8<<<lm_B, 256, 0, stream>>>(norm_src, d_hc_up, d_mixed, d_q8_2048);
+    k_hc_mix_finalize_q8<<<lm_B, 256, 0, stream>>>(norm_src, d_hc_up, d_mixed, out_q8);
+}
+
+void Qwen4IQEngine::launch_output_hc_and_lmhead(const __nv_bfloat16* norm_src, int lm_B) {
+    compute_output_hc_hidden(norm_src, lm_B, d_q8_2048);
 
     // Wave 4.7: 873 GB/s coalesced INT8-TC LM-Head Argmax (100% 0-DIFF across T=1, 8, 16, 32, 64, 128!)
     constexpr int lm_parts = 490; // 7 * 70 SMs on RTX 5070 Ti
