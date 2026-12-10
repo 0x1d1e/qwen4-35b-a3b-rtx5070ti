@@ -558,6 +558,8 @@ struct Qwen4IQEngine {
     bool layer_graphs_captured = false;
     bw_contract::MemoryBudgetContract budget_contract;
     bw_contract::SpeculativeStateGuard spec_guard;
+    bw_contract::ColdSchedulePolicy cold_sched_policy;
+    bool use_decode_ple_overlap = true;
     bool graphs_captured = false;
     bool in_graph_capture = false;
 
@@ -816,6 +818,8 @@ struct Qwen4IQEngine {
         if (const char* e = std::getenv("BW_CPU_THREADS")) { int v = atoi(e); if (v >= 1 && v <= 12) cpu_cold_threads = v; else if (v > 12) cpu_cold_threads = 12; }
         if (const char* e = std::getenv("BW_ADAPTIVE_SPEC")) use_adaptive_spec = (atoi(e) != 0);
         if (const char* e = std::getenv("BW_CONF_SPEC")) use_conf_spec = (atoi(e) != 0);
+        if (const char* e = std::getenv("BW_COLD_SCHED_LPT")) cold_sched_policy.enabled = (atoi(e) != 0);
+        if (const char* e = std::getenv("BW_DECODE_PLE_OVERLAP")) use_decode_ple_overlap = (atoi(e) != 0);
         if (const char* e = std::getenv("BW_GPU_COLD_PCT")) { int v = atoi(e); if (v >= 0 && v <= 100) gpu_cold_pct = v; }
         int env_vram_cap = 0; if (const char* ev = std::getenv("BW_VRAM_CAP_MB")) env_vram_cap = atoi(ev);
         nvme_cold_pct = (ram_cap_mb <= 15360 && env_vram_cap < 10400) ? 13 : 0;
@@ -2608,6 +2612,7 @@ struct Qwen4IQEngine {
         if (do_stage_prefill && stage_cache_active) {
             evict_stage_decode_cache();
         }
+        bool ple_computed_l0 = false;
         bool stage_busy = false;
         for (int l = 0; l < NUM_LAYERS; ++l) {
             const auto& lw = layers[l];
@@ -2636,7 +2641,7 @@ struct Qwen4IQEngine {
                     if (!in_graph_capture) {
                         if (ple_async_fut.valid()) {
                             ple_async_fut.get();
-                        } else {
+                        } else if (!ple_computed_l0) {
                             if (!ple_staged_pre_l0) cpu_ple_stage_inputs(B, is_multi_slot, false);
                             cpu_ple_compute_host(B, is_multi_slot);
                         }
@@ -2695,6 +2700,11 @@ struct Qwen4IQEngine {
                 run_layer_moe_canonical(l, B, exact_path, need_dense_q8, do_cpu_cold, stage_this_layer, stage_busy);
                         } // end if (!do_cpu_cold_lg)
 
+            if (l == 0 && ple_on_demand && !in_graph_capture && ple_staged_pre_l0 && !ple_async_fut.valid() && use_decode_ple_overlap) {
+                // Wave 109: Overlap decode PLE lookup with Layer-0 GPU execution (g_l_pre[0] + g_l_moe[0])!
+                cpu_ple_compute_host(B, is_multi_slot);
+                ple_computed_l0 = true;
+            }
             if (do_prof && !do_cpu_cold) { CUDA_CHECK(cudaStreamSynchronize(stream)); double t = now_sec(); prof_gpu_moe_ms += (t - pt0) * 1e3; pt0 = t; }
             uint64_t cold_mask_lo = 0, cold_mask_hi = 0;
             if (do_cpu_cold) {
@@ -2771,7 +2781,7 @@ struct Qwen4IQEngine {
                         cgroups, n_cg,
                         reinterpret_cast<const CpuBlockQ8_1*>(h_cold_x_q8), B,
                         lw.gu_row_bytes, lw.up_off, lw.dn_row_bytes, lw.dn_off,
-                        h_cold_part8, cpu_cold_threads
+                        h_cold_part8, cpu_cold_threads, cold_sched_policy
                     );
                     if (do_prof) { double t = now_sec(); prof_cold_avx_ms += (t - pt0) * 1e3; pt0 = t; }
                     cpu_reduce_cold_per_tok(h_cold_part8, h_cold_packed, tok_cold_pi, tok_cold_cnt, B);

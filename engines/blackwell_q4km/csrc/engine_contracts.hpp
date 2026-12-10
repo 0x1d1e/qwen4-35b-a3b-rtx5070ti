@@ -159,4 +159,26 @@ struct ConfidenceVerifyPolicy {
     }
 };
 
+// Canonical Wave 109 heterogeneous (8P+4E) cold-MoE scheduling policy.
+// Uses LPT (Longest-Processing-Time-First, descending token count M) ordering and
+// zero-barrier pipelined 16-tile GU->DN work-stealing across all multi-thread layers
+// to eliminate E-core coarse-expert straggler tails while preserving bit-identical FP32 math.
+struct ColdSchedulePolicy {
+    static constexpr int MAX_PIPELINED_GROUPS = 128;
+    bool enabled = true; // BW_COLD_SCHED_LPT=1 default (=0 restores Wave 108 mode-0 cutoff)
+
+    bool use_pipelined_tiles(int n_groups, int n_threads) const {
+        if (n_groups <= 0 || n_threads <= 1) return false;
+        if (!enabled) return (n_groups < n_threads);
+        return (n_groups <= MAX_PIPELINED_GROUPS);
+    }
+
+    template <typename GroupT>
+    void order_groups(GroupT* groups, int n_groups) const {
+        if (!enabled || groups == nullptr || n_groups <= 1) return;
+        std::stable_sort(groups, groups + n_groups,
+                         [](const GroupT& a, const GroupT& b) { return a.count > b.count; });
+    }
+};
+
 } // namespace bw_contract

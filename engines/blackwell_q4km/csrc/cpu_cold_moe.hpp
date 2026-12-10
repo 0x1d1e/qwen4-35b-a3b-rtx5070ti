@@ -14,6 +14,7 @@
 #include <set>
 #include <string>
 #include <errno.h>
+#include "engine_contracts.hpp"
 
 namespace q4iq {
 
@@ -865,16 +866,20 @@ static inline ColdMoeWorkerPool& get_cold_pool() {
 }
 
 static inline void cpu_eval_cold_q4k_layer(
-    const ColdExpGroup* groups, int n_groups,
+    ColdExpGroup* groups, int n_groups,
     const CpuBlockQ8_1* h_x_q8, int B, // [B, 64]
     size_t gu_row_bytes, size_t up_off,
     size_t dn_row_bytes, size_t dn_off,
     float* h_cold_packed, // [n_cold, 2048]
-    int n_threads = 12
+    int n_threads = 12,
+    const bw_contract::ColdSchedulePolicy& sched_policy = bw_contract::ColdSchedulePolicy{}
 ) {
     if (n_groups <= 0) return;
     auto& pool = get_cold_pool();
     pool.init(n_threads);
+
+    // Wave 109: LPT ordering (heaviest M experts first) for heterogeneous 8P+4E load balance (bit-identical output)
+    sched_policy.order_groups(groups, n_groups);
 
     // Pre-unpack input Q8_1 once per layer
     for (int t = 0; t < B; ++t) {
@@ -894,11 +899,11 @@ static inline void cpu_eval_cold_q4k_layer(
     pool.dn_off = dn_off;
     pool.h_cold_packed = h_cold_packed;
 
-    if (n_groups >= pool.n_threads) {
-        // Fused dynamic-stealing per-group path: 1 barrier total per layer, 100% L1-resident!
+    if (!sched_policy.use_pipelined_tiles(n_groups, pool.n_threads)) {
+        // Legacy per-group path (1 thread or BW_COLD_SCHED_LPT=0 with n_groups >= n_threads)
         pool.dispatch(0);
     } else {
-        // Wave 104: Zero-barrier pipelined dynamic tile work-stealing + parallel last-tile quantize!
+        // Wave 104/109: Zero-barrier pipelined dynamic tile work-stealing + parallel last-tile quantize!
         for (int g = 0; g < n_groups; ++g) {
             pool.gu_rem[g].store(16, std::memory_order_relaxed);
             pool.dn_ready_groups[g].store(-1, std::memory_order_relaxed);

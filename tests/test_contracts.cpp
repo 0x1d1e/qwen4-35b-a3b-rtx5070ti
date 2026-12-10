@@ -50,6 +50,27 @@ int main() {
     // Monotonic latency invariant preserved
     assert(cp.lat_ms[0] < cp.lat_ms[1] && cp.lat_ms[1] < cp.lat_ms[2]);
 
+    // 4. ColdSchedulePolicy (Wave 109) heterogeneous 8P+4E LPT & pipelined tile work-stealing
+    bw_contract::ColdSchedulePolicy cs;
+    assert(cs.use_pipelined_tiles(12, 12) == true);
+    assert(cs.use_pipelined_tiles(24, 12) == true);
+    assert(cs.use_pipelined_tiles(6, 12) == true);
+    assert(cs.use_pipelined_tiles(12, 1) == false);
+    assert(cs.use_pipelined_tiles(0, 12) == false);
+    struct DummyGroup { int id; int count; };
+    DummyGroup dg[4] = {{0, 1}, {1, 3}, {2, 2}, {3, 3}};
+    cs.order_groups(dg, 4);
+    assert(dg[0].id == 1 && dg[0].count == 3);
+    assert(dg[1].id == 3 && dg[1].count == 3);
+    assert(dg[2].id == 2 && dg[2].count == 2);
+    assert(dg[3].id == 0 && dg[3].count == 1);
+    cs.enabled = false;
+    assert(cs.use_pipelined_tiles(12, 12) == false);
+    assert(cs.use_pipelined_tiles(11, 12) == true);
+    DummyGroup dg2[2] = {{0, 1}, {1, 4}};
+    cs.order_groups(dg2, 2);
+    assert(dg2[0].id == 0 && dg2[1].id == 1); // unchanged when disabled
+
     printf("test_contracts.cpp: ALL PASS\n");
     return 0;
 }
