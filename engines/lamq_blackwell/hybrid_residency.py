@@ -501,6 +501,13 @@ def _install_bulk_dma_prefill() -> None:
         order = torch.argsort(eids, stable=True).to(torch.int32)
         counts_gpu = torch.bincount(eids, minlength=256)
         counts_cpu = counts_gpu.tolist()
+        # Wave 20: Free per-layer prefill expert histogram for zero-VRAM hot-expert promotion
+        _ph = getattr(self, "_prefill_hist", None)
+        if _ph is None:
+            self._prefill_hist = list(counts_cpu)
+        else:
+            for _ei, _ec in enumerate(counts_cpu):
+                _ph[_ei] += _ec
         pair_start = torch.cumsum(counts_gpu, 0) - counts_gpu
         sorted_e_l = eids.index_select(0, order.long()).long()
         rank = torch.arange(S, device=x.device, dtype=torch.int32) - pair_start.index_select(0, sorted_e_l).to(torch.int32)
@@ -664,6 +671,137 @@ def _install_fast_kv_prefill() -> None:
     q4m._packed_matvec_or_matmul = fast_packed_matvec_or_matmul
     _FAST_KV_PREFILL_INSTALLED = True
 
+
+
+
+def swap_side_experts(
+    side: MoESideGEMV,
+    counts_256: list[int],
+    max_swaps_per_fmt: int = 32,
+    min_cold_hits: int = 2,
+) -> int:
+    """Wave 20: Zero-VRAM in-place swap of hot-firing cold UVA experts into GDDR7 VRAM (0-DIFF, graph-safe)."""
+    fmt_pairs: dict[str, dict[bool, int]] = {}
+    for si in range(side.nslab):
+        f = side._slab_fmts[si]
+        c_t = side.ptrs[si * 3]
+        fmt_pairs.setdefault(f, {})[c_t.device.type == "cuda"] = si
+
+    slab_of_cpu = side._slab_of_cpu
+    loc_of_cpu = side._loc_of_cpu
+    total_swapped = 0
+
+    for f, pair in fmt_pairs.items():
+        if True not in pair or False not in pair:
+            continue
+        sh, sc = pair[True], pair[False]
+        c_v, s_v = side.ptrs[sh * 3], side.ptrs[sh * 3 + 1]
+        c_u, s_u = side.ptrs[sc * 3], side.ptrs[sc * 3 + 1]
+
+        cold_cands = [
+            (counts_256[e], e)
+            for e in range(len(slab_of_cpu))
+            if slab_of_cpu[e] == sc and counts_256[e] >= min_cold_hits
+        ]
+        if not cold_cands:
+            continue
+        cold_cands.sort(reverse=True)
+
+        hot_cands = [(counts_256[e], e) for e in range(len(slab_of_cpu)) if slab_of_cpu[e] == sh]
+        hot_cands.sort()
+
+        swaps = []
+        for (cc, ec), (hc, eh) in zip(cold_cands[:max_swaps_per_fmt], hot_cands):
+            if cc <= hc:
+                break
+            swaps.append((ec, eh))
+        if not swaps:
+            continue
+
+        h_idx = torch.tensor([loc_of_cpu[eh] for _, eh in swaps], dtype=torch.long, device=c_v.device)
+        c_idx_cpu = torch.tensor([loc_of_cpu[ec] for ec, _ in swaps], dtype=torch.long)
+
+        ev_c = c_v.index_select(0, h_idx).cpu()
+        ev_s = s_v.index_select(0, h_idx).cpu()
+        pr_c = c_u.index_select(0, c_idx_cpu).to(c_v.device, non_blocking=True)
+        pr_s = s_u.index_select(0, c_idx_cpu).to(s_v.device, non_blocking=True)
+        c_v.index_copy_(0, h_idx, pr_c)
+        s_v.index_copy_(0, h_idx, pr_s)
+        c_u.index_copy_(0, c_idx_cpu, ev_c)
+        s_u.index_copy_(0, c_idx_cpu, ev_s)
+
+        for ec, eh in swaps:
+            lh, lc = loc_of_cpu[eh], loc_of_cpu[ec]
+            slab_of_cpu[ec], loc_of_cpu[ec] = sh, lh
+            slab_of_cpu[eh], loc_of_cpu[eh] = sc, lc
+        total_swapped += len(swaps)
+
+    if total_swapped > 0:
+        side.slab_of.copy_(torch.tensor(slab_of_cpu, dtype=torch.int32, device=side.slab_of.device))
+        side.loc_of.copy_(torch.tensor(loc_of_cpu, dtype=torch.int32, device=side.loc_of.device))
+        side._slab_eids = [[e for e in range(len(slab_of_cpu)) if slab_of_cpu[e] == si] for si in range(side.nslab)]
+    return total_swapped
+
+
+def install_decode_expert_tracker(model: q4m.Qwen4CUDAModel) -> None:
+    """Attach a 40 KB CUDA-graph-safe GPU expert counter to track T=1 decode hot experts with 0 syncs."""
+    if getattr(model, "_decode_hist_installed", False):
+        return
+    hist_gpu = torch.zeros((len(model.layers), 256), dtype=torch.int32, device=model.device)
+    ones_8 = torch.ones(8, dtype=torch.int32, device=model.device)
+    side_to_layer = {id(layer.mlp._gu_side): li for li, layer in enumerate(model.layers) if hasattr(layer, "mlp") and hasattr(layer.mlp, "_gu_side")}
+    orig_call = MoESideGEMV.__call__
+
+    def tracked_call(self, x, eids, *a, **kw):
+        li = side_to_layer.get(id(self), -1)
+        if li >= 0 and eids.numel() == 8:
+            hist_gpu[li].index_add_(0, eids.reshape(-1).long(), ones_8)
+        return orig_call(self, x, eids, *a, **kw)
+
+    MoESideGEMV.__call__ = tracked_call
+    model._decode_hist_gpu = hist_gpu
+    model._decode_hist_installed = True
+
+
+def reset_expert_histograms(model: q4m.Qwen4CUDAModel) -> None:
+    """Reset both prefill and decode expert frequency histograms."""
+    for layer in model.layers:
+        if hasattr(layer, "mlp") and hasattr(layer.mlp, "_prefill_hist"):
+            layer.mlp._prefill_hist = None
+    if hasattr(model, "_decode_hist_gpu"):
+        model._decode_hist_gpu.zero_()
+
+
+def adapt_model_hot_experts(
+    model: q4m.Qwen4CUDAModel,
+    source: str = "both",
+    max_swaps_per_fmt: int = 32,
+    min_cold_hits: int = 2,
+) -> int:
+    """Promote hot-firing cold UVA experts from prefill/decode histograms into GDDR7 in-place (0 extra VRAM, 0-DIFF)."""
+    torch.cuda.synchronize()
+    dec_cpu = model._decode_hist_gpu.cpu().tolist() if (source in ("decode", "both") and hasattr(model, "_decode_hist_gpu")) else None
+    total = 0
+    for li, layer in enumerate(model.layers):
+        mlp = getattr(layer, "mlp", None)
+        if mlp is None or not hasattr(mlp, "_gu_side"):
+            continue
+        counts = [0] * 256
+        if source in ("prefill", "both"):
+            ph = getattr(mlp, "_prefill_hist", None)
+            if ph is not None:
+                for e, c in enumerate(ph):
+                    counts[e] += c
+        if dec_cpu is not None:
+            for e, c in enumerate(dec_cpu[li]):
+                counts[e] += c
+        if max(counts) < min_cold_hits:
+            continue
+        total += swap_side_experts(mlp._gu_side, counts, max_swaps_per_fmt=max_swaps_per_fmt, min_cold_hits=min_cold_hits)
+        total += swap_side_experts(mlp._dn_side, counts, max_swaps_per_fmt=max_swaps_per_fmt, min_cold_hits=min_cold_hits)
+    if total > 0:
+        torch.cuda.synchronize()
+    return total
 
 def load_hybrid_qwen4(
     model_dir: str | Path,

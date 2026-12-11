@@ -32,7 +32,10 @@ from engines.lamq_blackwell.hybrid_residency import (
     TARGET_MAX_CONTEXT,
     TARGET_MAX_TOKENS,
     HybridBudget,
+    adapt_model_hot_experts,
+    install_decode_expert_tracker,
     load_hybrid_qwen4,
+    reset_expert_histograms,
 )
 from runtime_cuda.qwen4.model import Qwen4DrafterCUDA, stream_qwen4_cuda
 
@@ -109,6 +112,7 @@ class _EngineState:
         self.prefill_chunk = int(prefill_chunk)
         self.pace_ms = float(pace_ms)
         self.model, self.load_stats = load_hybrid_qwen4(model_dir, budget=budget)
+        install_decode_expert_tracker(self.model)
         self.tok = Tokenizer.from_file(str(Path(model_dir) / "tokenizer.json"))
         self.drafter = Qwen4DrafterCUDA(drafter_dir, device="cuda") if (drafter_dir and Path(drafter_dir).is_dir()) else None
         self.prompt_cache = BoundedLRUPromptCache(max_bytes=prefix_cache_mib * 1024 * 1024) if prefix_cache_mib > 0 else None
@@ -181,6 +185,8 @@ def make_handler(state: _EngineState):
                     self.send_header("Content-Type", "text/event-stream")
                     self.send_header("Cache-Control", "no-cache")
                     self.end_headers()
+                    reset_expert_histograms(state.model)
+                    gen_n = 0
                     for chunk in stream_qwen4_cuda(
                         state.model, prompt_ids, max_tokens=max_tok, temp=temp, top_p=top_p, top_k=top_k,
                         eos_ids=state.eos_ids, drafter=None, draft_steps=0, prefill_chunk=state.prefill_chunk, prompt_cache=state.prompt_cache,
@@ -190,6 +196,11 @@ def make_handler(state: _EngineState):
                               "choices": [{"index": 0, "delta": {"content": txt}, "finish_reason": None}]}
                         self.wfile.write(f"data: {json.dumps(ev)}\n\n".encode("utf-8"))
                         self.wfile.flush()
+                        gen_n += len(chunk)
+                        if gen_n == 1 and len(prompt_ids) >= 512:
+                            adapt_model_hot_experts(state.model, source="prefill", max_swaps_per_fmt=32, min_cold_hits=2)
+                        elif gen_n in (64, 192):
+                            adapt_model_hot_experts(state.model, source="decode", max_swaps_per_fmt=24, min_cold_hits=2)
                         if state.pace_ms > 0:
                             time.sleep(state.pace_ms / 1000.0)
                     end_ev = {"id": cid, "object": "chat.completion.chunk", "created": created, "model": state.model_id,
@@ -197,12 +208,17 @@ def make_handler(state: _EngineState):
                     self.wfile.write(f"data: {json.dumps(end_ev)}\n\ndata: [DONE]\n\n".encode("utf-8"))
                     self.wfile.flush()
                 else:
+                    reset_expert_histograms(state.model)
                     out_ids, stats = [], {}
                     for chunk in stream_qwen4_cuda(
                         state.model, prompt_ids, max_tokens=max_tok, temp=temp, top_p=top_p, top_k=top_k,
                         eos_ids=state.eos_ids, drafter=None, draft_steps=0, stats_out=stats, prefill_chunk=state.prefill_chunk, prompt_cache=state.prompt_cache,
                     ):
                         out_ids.extend(int(x) for x in chunk)
+                        if len(out_ids) == 1 and len(prompt_ids) >= 512:
+                            adapt_model_hot_experts(state.model, source="prefill", max_swaps_per_fmt=32, min_cold_hits=2)
+                        elif len(out_ids) in (64, 192):
+                            adapt_model_hot_experts(state.model, source="decode", max_swaps_per_fmt=24, min_cold_hits=2)
                         if state.pace_ms > 0:
                             time.sleep(state.pace_ms / 1000.0)
                     text = state.tok.decode(out_ids)
@@ -226,7 +242,7 @@ def main():
     ap.add_argument("--model-dir", default="models/Qwen4-35B-A3B-LookAtMyQuant-14.7GB")
     ap.add_argument("--drafter-dir", default=None)
     ap.add_argument("--profile", default="profiles/lamq_14_7gb_hot_experts.json")
-    ap.add_argument("--vram-target-mib", type=int, default=9600)
+    ap.add_argument("--vram-target-mib", type=int, default=9450)
     ap.add_argument("--kv-mode", default="host_q8")
     ap.add_argument("--prefix-cache-mib", type=int, default=512)
     ap.add_argument("--prefill-chunk", type=int, default=1024)

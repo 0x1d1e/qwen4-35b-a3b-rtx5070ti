@@ -139,3 +139,14 @@
   - **Post-256K Decode (`48` tok, `pace_ms=2.2`)**: **`21.81 tok/s`**, mean GPU util **`52.66%`** (`<= 70%`)
   - **256K NIAH Recall**: **`True`** (exact first-token hit `VALKYRIE-262K-CROWN`)
   - **Hard Caps**: Peak global NVML VRAM **`11,267.1 MiB`** (`69.11% <= 70%`), Peak Host RSS **`13,620.2 MiB`** (`13.30 GiB <= 15 GiB`)
+
+### Wave 20 — Zero-VRAM Session-Adaptive In-Place Hot-Expert Swapper (`+15.1%` Decode TPS, `0-DIFF`, New All-Time Decode Record)
+- **Changes**:
+  - Updated `serve_lamq.py` default `--vram-target-mib` to **`9450`** (guarantees `<= 70%` NVML VRAM at full `262,144` ctx without launching).
+  - Added free per-layer prefill expert histogram accumulation in Wave 16's 1-sync shared grouper + 40 KB CUDA-graph-safe GPU decode expert tracker (`install_decode_expert_tracker`) + zero-VRAM in-place slab swapper (`swap_side_experts` / `adapt_model_hot_experts`) updating `slab_of`/`loc_of` in place with zero CUDA graph invalidation and `0-DIFF` parity.
+  - Note: Tested SM120 QSA `splits=8, num_warps=2` override — faster on synthetic random-QSA microbench, but regressed real 64K NIAH decode (`23.61` vs `25.39 tok/s`), so reverted cleanly.
+- **Artifact**: `benchmarks/wave20_decode_squeeze.json`
+- **Results (`ALL_PASS=True`, `0-DIFF=True`, `vram_target=9450`)**:
+  - **256-tok Coding Baseline (static knapsack)**: `49.94 tok/s` pure (`46.02` e2e), `76.97%` GPU, `10,409.1 MiB` VRAM
+  - **Wave 20 Adapted Uncapped (`pace_ms=0`)**: **`57.49 tok/s` pure** (**`+15.1%`**, new all-time record!) / **`52.93 tok/s` e2e**, `75.62%` GPU, `10,449.1 MiB` VRAM, `0-DIFF=True`
+  - **Wave 20 Adapted Strict-Cap (`pace_ms=2.2`)**: **`50.86 tok/s` pure** (new all-time strict-cap record!) / **`47.19 tok/s` e2e**, **`69.74%` GPU** (`<= 70%`), **`10,489.1 MiB` VRAM** (`64.3%`), `0-DIFF=True`

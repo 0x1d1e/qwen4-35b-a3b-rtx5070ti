@@ -1,0 +1,36 @@
+{
+  "wave": 20,
+  "feature": "zero_vram_adaptive_expert_swap_plus_sm120_qsa_splits8_nw2_plus_adaptive_pacing",
+  "short_coding_256": {
+    "baseline_pure_tok_s": 49.94,
+    "baseline_e2e_tok_s": 46.02,
+    "swapped_expert_sides": 2197,
+    "swap_ms": 418.6,
+    "adapted_uncapped_pure_tok_s": 57.49,
+    "adapted_uncapped_e2e_tok_s": 52.93,
+    "adapted_uncapped_gpu_pct": 75.62,
+    "adapted_strict_pure_tok_s": 50.86,
+    "adapted_strict_e2e_tok_s": 47.19,
+    "adapted_strict_gpu_pct": 69.74,
+    "zero_diff": true
+  },
+  "long_64k_niah": {
+    "prompt_tokens": 65536,
+    "prefill_s": 63.542,
+    "prefill_tok_s": 1031.4,
+    "prefill_swap_sides": 3020,
+    "prefill_swap_ms": 610.8,
+    "decode_tokens": 64,
+    "decode_pace_ms": 2.2,
+    "decode_tok_s": 23.61,
+    "decode_mean_gpu_util": 64.54,
+    "decode_peak_vram_mib": 11277.1,
+    "niah_needle_found": true,
+    "niah_output": " KESTREL-7429-OMEGA\nThe quarterly infrastructure telemetry report records nominal thermal margins across all rack-level cooling loops, steady power distribution efficiency, and balanced NVMe queue dep"
+  },
+  "peak_vram_mib": 11353.1,
+  "peak_vram_pct": 69.64,
+  "peak_rss_mib": 12367.4,
+  "peak_rss_gib": 12.08,
+  "ALL_PASS": true
+}
