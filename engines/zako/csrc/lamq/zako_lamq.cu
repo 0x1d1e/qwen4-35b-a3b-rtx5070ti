@@ -550,8 +550,8 @@ public:
         CUDA_CHECK(cudaMalloc(&d_f32_a2, 8192 * sizeof(float)));
         CUDA_CHECK(cudaMalloc(&d_bf16_c2, 4096 * sizeof(__nv_bfloat16)));
         CUDA_CHECK(cudaMalloc(&d_bf16_d2, 4096 * sizeof(__nv_bfloat16)));
-        CUDA_CHECK(cudaHostAlloc(&h_swap_c, 16 * 1024 * 1024, cudaHostAllocDefault));
-        CUDA_CHECK(cudaHostAlloc(&h_swap_s, 65536, cudaHostAllocDefault));
+        CUDA_CHECK(cudaHostAlloc(&h_swap_c, 32 * 1024 * 1024, cudaHostAllocDefault));
+        CUDA_CHECK(cudaHostAlloc(&h_swap_s, 131072, cudaHostAllocDefault));
         CUDA_CHECK(cudaMalloc(&d_moe_tasks, (size_t)MAX_CHUNK * K_TOP * sizeof(MoEGroupTask)));
         CUDA_CHECK(cudaMalloc(&d_moe_sorted_tk, (size_t)MAX_CHUNK * K_TOP * sizeof(int)));
         CUDA_CHECK(cudaHostAlloc(&h_topk_pin, (size_t)MAX_CHUNK * K_TOP * sizeof(int), cudaHostAllocDefault));
@@ -790,7 +790,7 @@ public:
 
         auto t1 = std::chrono::steady_clock::now();
         double dt = std::chrono::duration<double>(t1 - t0).count();
-        fprintf(stderr, "[blackwell_lamq] Loaded 40L in %.2fs | VRAM=%.1f MiB (dense=%.1f, target=%.1f) | RSS=%.2f GiB | MoE sides: %d VRAM / %d UVA (%.1f%% VRAM)\n",
+        fprintf(stderr, "[zako-lamq] Loaded 40L in %.2fs | VRAM=%.1f MiB (dense=%.1f, target=%.1f) | RSS=%.2f GiB | MoE sides: %d VRAM / %d UVA (%.1f%% VRAM)\n",
                 dt, get_vram_used_mib(), vram_after_dense, vram_target_mib, get_rss_gib(),
                 total_experts_vram, total_experts_uva,
                 100.0 * total_experts_vram / std::max(1, total_experts_vram + total_experts_uva));
@@ -952,6 +952,24 @@ public:
         cast_f32_to_bf16_kernel<<<(n + 255) / 256, 256, 0, stream>>>(d_f32_b, y_bf16, n);
     }
 
+    bool can_run_t1_on_stream2(const DenseLinearGPU& lin) const {
+        return (lin.fmt == FMT_LM8 || lin.fmt == FMT_RTR4 || (lin.fmt == FMT_LM5 && (lin.N == 2048 || lin.N == 8192)));
+    }
+
+    void run_dense_bf16out_t1_stream(const DenseLinearGPU& lin, const __nv_bfloat16* x, __nv_bfloat16* y_bf16, cudaStream_t st, float* f32_scratch) {
+        launch_fwht_rht_bf16_in(x, lin.d_s_in, f32_scratch, 1, lin.N, st);
+        if (lin.fmt == FMT_LM8) {
+            if (lin.N == 256) lamq_lm8_gemv_n256_32r_kernel<__nv_bfloat16><<<(lin.M + 31) / 32, 128, 0, st>>>(f32_scratch, (const uint8_t*)lin.d_codes, lin.d_scales, lin.d_lut, y_bf16, lin.M);
+            else if (lin.M <= 256 && lin.N >= 4096) lamq_lm8_gemv_wide_u4_kernel<__nv_bfloat16><<<lin.M, 128, 0, st>>>(f32_scratch, (const uint8_t*)lin.d_codes, lin.d_scales, lin.d_lut, y_bf16, lin.M, lin.N);
+            else lamq_lm8_gemv_u4_kernel<__nv_bfloat16><<<(lin.M + 7) / 8, 256, 0, st>>>(f32_scratch, (const uint8_t*)lin.d_codes, lin.d_scales, lin.d_lut, y_bf16, lin.M, lin.N);
+        } else if (lin.fmt == FMT_LM5) {
+            if (lin.N == 8192) lamq_lm5_gemv_n8192_fast_kernel<__nv_bfloat16><<<lin.M, 256, 0, st>>>(f32_scratch, (const uint32_t*)lin.d_codes, lin.d_scales, lin.d_lut, y_bf16, lin.M);
+            else lamq_lm5_gemv_n2048_fast_kernel<__nv_bfloat16><<<(lin.M + 7) / 8, 256, 0, st>>>(f32_scratch, (const uint32_t*)lin.d_codes, lin.d_scales, lin.d_lut, y_bf16, lin.M);
+        } else {
+            lamq_rtr_gemv_fast_kernel<4, __nv_bfloat16><<<(lin.M + 31) / 32, 256, 0, st>>>(f32_scratch, (const uint32_t*)lin.d_codes, lin.d_scales, lin.d_lut, y_bf16, lin.M, lin.N);
+        }
+    }
+
     void run_bf16_linear(const __nv_bfloat16* W, const __nv_bfloat16* x, __nv_bfloat16* y, int M, int N, int T) {
         if (T == 1) {
             if (M <= 1024 && (N & 7) == 0) lamq_bf16_gemv_wide_u4_kernel<__nv_bfloat16><<<M, 128, 0, stream>>>(x, W, y, M, N);
@@ -1042,14 +1060,10 @@ public:
     }
 
     void run_body(int T, int start_pos, const int* pos_dev, bool compute_logits) {
-        // Replicate x_emb [T, H] -> d_h [T, 4*H]
-        for (int t = 0; t < T; ++t) {
-            for (int c = 0; c < C; ++c) {
-                CUDA_CHECK(cudaMemcpyAsync(
-                    d_h + ((size_t)t * C + c) * H,
-                    d_x_emb + (size_t)t * H,
-                    H * 2, cudaMemcpyDeviceToDevice, stream));
-            }
+        // Replicate x_emb [T, H] -> d_h [T, 4*H] (1-launch kernel)
+        {
+            int64_t tot = (int64_t)T * C * H;
+            qwen4_replicate_emb_kernel<<<(int)((tot + 255) / 256), 256, 0, stream>>>(d_x_emb, d_h, T, C, H);
         }
 
         for (int li = 0; li < 40; ++li) {
@@ -1078,47 +1092,55 @@ public:
 
             // 3. Attention (GDN or FullAttn)
             if (!L.is_full_attn) {
-                // qkv -> d_bf16_b [T, 8192], z -> d_bf16_c [T, 4096]
-                run_dense_bf16out(L.gdn_qkv, d_h_in, d_bf16_b, T);
-                run_dense_bf16out(L.gdn_z, d_h_in, d_bf16_c, T);
-                // a_p -> d_bf16_d[0..T*32], b_p -> d_bf16_d[T*32..2*T*32]
                 __nv_bfloat16* d_a_p = d_bf16_d;
                 __nv_bfloat16* d_b_p = d_bf16_d + (size_t)T * 32;
-                run_bf16_linear(L.d_in_proj_a, d_h_in, d_a_p, 32, H, T);
-                run_bf16_linear(L.d_in_proj_b, d_h_in, d_b_p, 32, H, T);
+                if (T == 1 && can_run_t1_on_stream2(L.gdn_z)) {
+                    // Dual-stream GDN: overlap z + a + b on stream2 behind qkv + conv1d on stream!
+                    CUDA_CHECK(cudaEventRecord(ev1, stream));
+                    CUDA_CHECK(cudaStreamWaitEvent(stream2, ev1, 0));
+                    run_dense_bf16out_t1_stream(L.gdn_z, d_h_in, d_bf16_c, stream2, d_f32_a2);
+                    lamq_bf16_gemv_wide_u4_kernel<__nv_bfloat16><<<32, 128, 0, stream2>>>(d_h_in, L.d_in_proj_a, d_a_p, 32, H);
+                    lamq_bf16_gemv_wide_u4_kernel<__nv_bfloat16><<<32, 128, 0, stream2>>>(d_h_in, L.d_in_proj_b, d_b_p, 32, H);
+                    CUDA_CHECK(cudaEventRecord(ev2, stream2));
 
-                if (T == 1) {
+                    run_dense_bf16out(L.gdn_qkv, d_h_in, d_bf16_b, 1);
                     qwen4_gdn_conv1d_t1_sm120_kernel<<<(CH + 255) / 256, 256, 0, stream>>>(
                         cache.gdn_conv[li], d_bf16_b, L.d_conv_w, d_bf16_a, CH);
+                    CUDA_CHECK(cudaStreamWaitEvent(stream, ev2, 0));
                     qwen4_gdn_recurrence_t1_sm120_kernel<<<32, 128, 0, stream>>>(
                         d_bf16_a, d_bf16_c, d_b_p, d_a_p,
                         L.d_A_exp_neg, L.d_dt_bias, L.d_gdn_norm_w,
                         cache.gdn_rec[li], d_bf16_b, EPS);
                 } else {
-                    qwen4_gdn_conv1d_prefill_sm120_kernel<<<(CH + 255) / 256, 256, 0, stream>>>(
-                        cache.gdn_conv[li], d_bf16_b, L.d_conv_w, d_bf16_a, T, CH);
-                    qwen4_gdn_recurrence_prefill_sm120_kernel<<<32, 128, 0, stream>>>(
-                        d_bf16_a, d_bf16_c, d_b_p, d_a_p,
-                        L.d_A_exp_neg, L.d_dt_bias, L.d_gdn_norm_w,
-                        cache.gdn_rec[li], d_bf16_b, T, EPS);
+                    run_dense_bf16out(L.gdn_qkv, d_h_in, d_bf16_b, T);
+                    run_dense_bf16out(L.gdn_z, d_h_in, d_bf16_c, T);
+                    run_bf16_linear(L.d_in_proj_a, d_h_in, d_a_p, 32, H, T);
+                    run_bf16_linear(L.d_in_proj_b, d_h_in, d_b_p, 32, H, T);
+                    if (T == 1) {
+                        qwen4_gdn_conv1d_t1_sm120_kernel<<<(CH + 255) / 256, 256, 0, stream>>>(
+                            cache.gdn_conv[li], d_bf16_b, L.d_conv_w, d_bf16_a, CH);
+                        qwen4_gdn_recurrence_t1_sm120_kernel<<<32, 128, 0, stream>>>(
+                            d_bf16_a, d_bf16_c, d_b_p, d_a_p,
+                            L.d_A_exp_neg, L.d_dt_bias, L.d_gdn_norm_w,
+                            cache.gdn_rec[li], d_bf16_b, EPS);
+                    }
+                    else {
+                        qwen4_gdn_conv1d_prefill_sm120_kernel<<<(CH + 255) / 256, 256, 0, stream>>>(
+                            cache.gdn_conv[li], d_bf16_b, L.d_conv_w, d_bf16_a, T, CH);
+                        qwen4_gdn_recurrence_prefill_sm120_kernel<<<32, 128, 0, stream>>>(
+                            d_bf16_a, d_bf16_c, d_b_p, d_a_p,
+                            L.d_A_exp_neg, L.d_dt_bias, L.d_gdn_norm_w,
+                            cache.gdn_rec[li], d_bf16_b, T, EPS);
+                    }
                 }
                 run_dense_bf16out(L.gdn_out, d_bf16_b, d_sub_out, T);
             } else {
                 int fi = L.full_idx;
-                // q_raw -> d_bf16_b [T, 8192], k_raw -> d_bf16_c[0..T*512], v_raw -> d_bf16_c[T*512..]
-                run_dense_bf16out(L.q_proj, d_h_in, d_bf16_b, T);
                 __nv_bfloat16* d_k_raw = d_bf16_c;
                 __nv_bfloat16* d_v_raw = d_bf16_c + (size_t)T * 512;
-                run_dense_bf16out(L.k_proj, d_h_in, d_k_raw, T);
-                run_dense_bf16out(L.v_proj, d_h_in, d_v_raw, T);
-
-                // Q norm + RoPE -> d_bf16_a[0..T*4096], gate -> d_bf16_a[T*4096..]
                 __nv_bfloat16* d_q = d_bf16_a;
                 __nv_bfloat16* d_gate = d_bf16_a + (size_t)T * 4096;
-                qwen4_q_norm_rope_sm120_kernel<<<T * 16, 256, 0, stream>>>(
-                    d_bf16_b, L.d_q_norm, d_cos_tbl, d_sin_tbl, pos_dev, start_pos, d_q, d_gate, T, EPS);
 
-                // K norm + RoPE + KV q8_0 write
                 int8_t* k_q8_dev = nullptr; __half* k_sc_dev = nullptr;
                 int8_t* v_q8_dev = nullptr; __half* v_sc_dev = nullptr;
                 CUDA_CHECK(cudaHostGetDevicePointer(&k_q8_dev, cache.k_q8[fi], 0));
@@ -1126,18 +1148,46 @@ public:
                 CUDA_CHECK(cudaHostGetDevicePointer(&v_q8_dev, cache.v_q8[fi], 0));
                 CUDA_CHECK(cudaHostGetDevicePointer(&v_sc_dev, cache.v_sc[fi], 0));
 
-                qwen4_kv_write_q8_sm120_kernel<<<T * 2, 256, 0, stream>>>(
-                    d_k_raw, d_v_raw, L.d_k_norm, d_cos_tbl, d_sin_tbl, pos_dev, start_pos,
-                    k_q8_dev, k_sc_dev, v_q8_dev, v_sc_dev, T, cache.max_seq, EPS);
+                if (T == 1 && can_run_t1_on_stream2(L.k_proj) && can_run_t1_on_stream2(L.v_proj)) {
+                    // Dual-stream FA: overlap k_proj + v_proj + idx_qk on stream2 behind q_proj + q_norm_rope on stream!
+                    CUDA_CHECK(cudaEventRecord(ev1, stream));
+                    CUDA_CHECK(cudaStreamWaitEvent(stream2, ev1, 0));
+                    run_dense_bf16out_t1_stream(L.k_proj, d_h_in, d_k_raw, stream2, d_f32_a2);
+                    run_dense_bf16out_t1_stream(L.v_proj, d_h_in, d_v_raw, stream2, d_f32_a2);
+                    lamq_bf16_gemv_wide_u4_kernel<__nv_bfloat16><<<640, 128, 0, stream2>>>(d_h_in, L.d_idx_qk_w, d_bf16_d2, 640, H);
+                    CUDA_CHECK(cudaEventRecord(ev2, stream2));
 
-                // Indexer QK -> d_bf16_b [T, 640], iq_out -> d_bf16_c [T, 512]
-                run_bf16_linear(L.d_idx_qk_w, d_h_in, d_bf16_b, 640, H, T);
-                qwen4_indexer_prep_sm120_kernel<<<T * 4, 128, 0, stream>>>(
-                    d_bf16_b, L.d_idx_q_norm, L.d_idx_k_norm, d_cos_tbl, d_sin_tbl, pos_dev, start_pos,
-                    d_bf16_c, cache.qsa_k_raw[fi], cache.qsa_k_cmp[fi], T, 16, EPS);
-                qwen4_indexer_compress_sm120_kernel<<<1, 128, 0, stream>>>(
-                    d_bf16_b, L.d_idx_k_norm, d_cos_tbl, d_sin_tbl, pos_dev, start_pos,
-                    cache.qsa_k_raw[fi], cache.qsa_k_cmp[fi], T, 16, EPS);
+                    run_dense_bf16out(L.q_proj, d_h_in, d_bf16_b, 1);
+                    qwen4_q_norm_rope_sm120_kernel<<<16, 256, 0, stream>>>(
+                        d_bf16_b, L.d_q_norm, d_cos_tbl, d_sin_tbl, pos_dev, start_pos, d_q, d_gate, 1, EPS);
+
+                    CUDA_CHECK(cudaStreamWaitEvent(stream, ev2, 0));
+                    qwen4_kv_write_q8_sm120_kernel<<<2, 256, 0, stream>>>(
+                        d_k_raw, d_v_raw, L.d_k_norm, d_cos_tbl, d_sin_tbl, pos_dev, start_pos,
+                        k_q8_dev, k_sc_dev, v_q8_dev, v_sc_dev, 1, cache.max_seq, EPS);
+                    qwen4_indexer_prep_sm120_kernel<<<4, 128, 0, stream>>>(
+                        d_bf16_d2, L.d_idx_q_norm, L.d_idx_k_norm, d_cos_tbl, d_sin_tbl, pos_dev, start_pos,
+                        d_bf16_c, cache.qsa_k_raw[fi], cache.qsa_k_cmp[fi], 1, 16, EPS);
+                    qwen4_indexer_compress_sm120_kernel<<<1, 128, 0, stream>>>(
+                        d_bf16_d2, L.d_idx_k_norm, d_cos_tbl, d_sin_tbl, pos_dev, start_pos,
+                        cache.qsa_k_raw[fi], cache.qsa_k_cmp[fi], 1, 16, EPS);
+                } else {
+                    run_dense_bf16out(L.q_proj, d_h_in, d_bf16_b, T);
+                    run_dense_bf16out(L.k_proj, d_h_in, d_k_raw, T);
+                    run_dense_bf16out(L.v_proj, d_h_in, d_v_raw, T);
+                    qwen4_q_norm_rope_sm120_kernel<<<T * 16, 256, 0, stream>>>(
+                        d_bf16_b, L.d_q_norm, d_cos_tbl, d_sin_tbl, pos_dev, start_pos, d_q, d_gate, T, EPS);
+                    qwen4_kv_write_q8_sm120_kernel<<<T * 2, 256, 0, stream>>>(
+                        d_k_raw, d_v_raw, L.d_k_norm, d_cos_tbl, d_sin_tbl, pos_dev, start_pos,
+                        k_q8_dev, k_sc_dev, v_q8_dev, v_sc_dev, T, cache.max_seq, EPS);
+                    run_bf16_linear(L.d_idx_qk_w, d_h_in, d_bf16_b, 640, H, T);
+                    qwen4_indexer_prep_sm120_kernel<<<T * 4, 128, 0, stream>>>(
+                        d_bf16_b, L.d_idx_q_norm, L.d_idx_k_norm, d_cos_tbl, d_sin_tbl, pos_dev, start_pos,
+                        d_bf16_c, cache.qsa_k_raw[fi], cache.qsa_k_cmp[fi], T, 16, EPS);
+                    qwen4_indexer_compress_sm120_kernel<<<1, 128, 0, stream>>>(
+                        d_bf16_b, L.d_idx_k_norm, d_cos_tbl, d_sin_tbl, pos_dev, start_pos,
+                        cache.qsa_k_raw[fi], cache.qsa_k_cmp[fi], T, 16, EPS);
+                }
 
                 // QSA score + top-512
                 int active_groups = (pos_dev != nullptr) ? cache.max_groups : std::min(cache.max_groups, (start_pos + T + 3) / 4);
@@ -1236,35 +1286,105 @@ public:
                     launch_fwht_rht_bf16_in(d_h_in, L.gu.d_s_in, d_f32_a, T, H, stream);
                     CUDA_CHECK(cudaStreamSynchronize(stream));
 
-                    std::vector<int> e_cnt(256, 0);
+                    // Partition experts: big (c >= 4) -> BF16 Tensor-Core cuBLAS, small (c < 4) -> grouped kernel
+                    int e_cnt[256] = {0};
                     for (int tk = 0; tk < ntk; ++tk) e_cnt[h_topk_pin[tk]]++;
-                    std::vector<int> e_off(257, 0);
-                    for (int e = 0; e < 256; ++e) e_off[e + 1] = e_off[e] + e_cnt[e];
-                    std::vector<int> e_cur = e_off;
+                    int e_off[256];
+                    int cur_big = 0, cur_small = 0;
+                    for (int e = 0; e < 256; ++e) {
+                        if (e_cnt[e] >= 4) { e_off[e] = cur_big; cur_big += e_cnt[e]; }
+                    }
+                    int n_big = cur_big;
+                    cur_small = n_big;
+                    for (int e = 0; e < 256; ++e) {
+                        if (e_cnt[e] > 0 && e_cnt[e] < 4) { e_off[e] = cur_small; cur_small += e_cnt[e]; }
+                    }
+                    int e_cur[256];
+                    std::memcpy(e_cur, e_off, sizeof(e_cur));
                     std::vector<int> h_sorted(ntk);
                     for (int tk = 0; tk < ntk; ++tk) h_sorted[e_cur[h_topk_pin[tk]]++] = tk;
-                    std::vector<MoEGroupTask> h_tasks;
-                    h_tasks.reserve(320);
-                    for (int e = 0; e < 256; ++e) {
-                        int st = e_off[e], c = e_cnt[e];
-                        for (int off = 0; off < c; off += 16) {
-                            h_tasks.push_back({e, st + off, std::min(16, c - off)});
-                        }
-                    }
-                    int n_tasks = (int)h_tasks.size();
-                    CUDA_CHECK(cudaMemcpyAsync(d_moe_sorted_tk, h_sorted.data(), (size_t)ntk * sizeof(int), cudaMemcpyHostToDevice, stream));
-                    CUDA_CHECK(cudaMemcpyAsync(d_moe_tasks, h_tasks.data(), (size_t)n_tasks * sizeof(MoEGroupTask), cudaMemcpyHostToDevice, stream));
 
-                    lamq_moe_ptr_rtr_grouped_sm120_kernel<H, K_TOP><<<dim3((2 * I_MOE + 31) / 32, n_tasks), 256, 0, stream>>>(
-                        d_f32_a, d_moe_tasks, d_moe_sorted_tk,
-                        L.gu.d_codes_ptrs, L.gu.d_scales_ptrs, L.gu.d_kbits,
-                        d_lut_rtr3, d_lut_rtr4, d_moe_gu, 2 * I_MOE);
+                    struct BigExp { int e, st, c; };
+                    std::vector<BigExp> big_exps;
+                    std::vector<MoEGroupTask> small_tasks;
+                    big_exps.reserve(256);
+                    small_tasks.reserve(256);
+                    for (int e = 0; e < 256; ++e) {
+                        int c = e_cnt[e];
+                        if (c >= 4) big_exps.push_back({e, e_off[e], c});
+                        else if (c > 0) small_tasks.push_back({e, e_off[e], c});
+                    }
+                    CUDA_CHECK(cudaMemcpyAsync(d_moe_sorted_tk, h_sorted.data(), (size_t)ntk * sizeof(int), cudaMemcpyHostToDevice, stream));
+                    int n_small = (int)small_tasks.size();
+                    if (n_small > 0) {
+                        CUDA_CHECK(cudaMemcpyAsync(d_moe_tasks, small_tasks.data(), (size_t)n_small * sizeof(MoEGroupTask), cudaMemcpyHostToDevice, stream));
+                    }
+
+                    // Reuse 32 MiB d_w_dequant with ZERO extra VRAM:
+                    // [0..4MiB] weight, [4..12MiB] x_bf16 [<=2048, 2048], [12..28MiB] y_f32 [<=2048, 2048]
+                    __nv_bfloat16* d_moe_x_bf16 = d_w_dequant + 2097152;
+                    float* d_moe_y_f32 = reinterpret_cast<float*>(d_w_dequant + 6291456);
+                    float alpha = 1.0f, beta = 0.0f;
+
+                    // GU: big experts via BF16 Tensor Core cuBLAS + small via grouped kernel
+                    if (n_big > 0) {
+                        moe_gather_f32_to_bf16_kernel<H, K_TOP><<<n_big, 256, 0, stream>>>(d_f32_a, d_moe_sorted_tk, d_moe_x_bf16, n_big);
+                        for (const auto& be : big_exps) {
+                            dequant_rtr_expert_bf16_kernel<H><<<(2 * I_MOE + 31) / 32, 256, 0, stream>>>(
+                                (const uint32_t*)L.gu.h_codes_dev_ptr[be.e],
+                                (const __half*)L.gu.h_scales_dev_ptr[be.e],
+                                (int)L.gu.h_kbits[be.e],
+                                d_lut_rtr3, d_lut_rtr4, d_w_dequant, 2 * I_MOE);
+                            CUBLAS_CHECK(cublasGemmEx(
+                                cublas, CUBLAS_OP_T, CUBLAS_OP_N,
+                                2 * I_MOE, be.c, H,
+                                &alpha,
+                                d_w_dequant, CUDA_R_16BF, H,
+                                d_moe_x_bf16 + (size_t)be.st * H, CUDA_R_16BF, H,
+                                &beta,
+                                d_moe_y_f32 + (size_t)be.st * (2 * I_MOE), CUDA_R_32F, 2 * I_MOE,
+                                CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT_TENSOR_OP));
+                        }
+                        moe_scatter_f32_kernel<2 * I_MOE><<<n_big, 256, 0, stream>>>(d_moe_y_f32, d_moe_sorted_tk, d_moe_gu, n_big);
+                    }
+                    if (n_small > 0) {
+                        lamq_moe_ptr_rtr_grouped_sm120_kernel<H, K_TOP><<<dim3((2 * I_MOE + 31) / 32, n_small), 256, 0, stream>>>(
+                            d_f32_a, d_moe_tasks, d_moe_sorted_tk,
+                            L.gu.d_codes_ptrs, L.gu.d_scales_ptrs, L.gu.d_kbits,
+                            d_lut_rtr3, d_lut_rtr4, d_moe_gu, 2 * I_MOE);
+                    }
+
                     moe_mid_fused_sm120_kernel<<<ntk, 256, 0, stream>>>(
                         d_moe_gu, d_topk_idx, L.gu.d_s_out, L.dn.d_s_in, d_moe_mid_rot, ntk);
-                    lamq_moe_ptr_rtr_grouped_sm120_kernel<I_MOE, 1><<<dim3((H + 31) / 32, n_tasks), 256, 0, stream>>>(
-                        d_moe_mid_rot, d_moe_tasks, d_moe_sorted_tk,
-                        L.dn.d_codes_ptrs, L.dn.d_scales_ptrs, L.dn.d_kbits,
-                        d_lut_rtr3, d_lut_rtr4, d_moe_dn, H);
+
+                    // DN: big experts via BF16 Tensor Core cuBLAS + small via grouped kernel
+                    if (n_big > 0) {
+                        moe_gather_f32_to_bf16_kernel<I_MOE, 1><<<n_big, 256, 0, stream>>>(d_moe_mid_rot, d_moe_sorted_tk, d_moe_x_bf16, n_big);
+                        for (const auto& be : big_exps) {
+                            dequant_rtr_expert_bf16_kernel<I_MOE><<<(H + 31) / 32, 256, 0, stream>>>(
+                                (const uint32_t*)L.dn.h_codes_dev_ptr[be.e],
+                                (const __half*)L.dn.h_scales_dev_ptr[be.e],
+                                (int)L.dn.h_kbits[be.e],
+                                d_lut_rtr3, d_lut_rtr4, d_w_dequant, H);
+                            CUBLAS_CHECK(cublasGemmEx(
+                                cublas, CUBLAS_OP_T, CUBLAS_OP_N,
+                                H, be.c, I_MOE,
+                                &alpha,
+                                d_w_dequant, CUDA_R_16BF, I_MOE,
+                                d_moe_x_bf16 + (size_t)be.st * I_MOE, CUDA_R_16BF, I_MOE,
+                                &beta,
+                                d_moe_y_f32 + (size_t)be.st * H, CUDA_R_32F, H,
+                                CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT_TENSOR_OP));
+                        }
+                        moe_scatter_f32_kernel<H><<<n_big, 256, 0, stream>>>(d_moe_y_f32, d_moe_sorted_tk, d_moe_dn, n_big);
+                    }
+                    if (n_small > 0) {
+                        lamq_moe_ptr_rtr_grouped_sm120_kernel<I_MOE, 1><<<dim3((H + 31) / 32, n_small), 256, 0, stream>>>(
+                            d_moe_mid_rot, d_moe_tasks, d_moe_sorted_tk,
+                            L.dn.d_codes_ptrs, L.dn.d_scales_ptrs, L.dn.d_kbits,
+                            d_lut_rtr3, d_lut_rtr4, d_moe_dn, H);
+                    }
+
                     fwht_rht_expert_indexed_sm120_kernel<float, 2048, true><<<ntk, 256, 0, stream>>>(
                         d_moe_dn, d_topk_idx, L.dn.d_s_out, d_moe_dn_rot, ntk);
                     qwen4_moe_reduce_hc_combine_sm120_kernel<<<dim3((H + 255) / 256, T), 256, 0, stream>>>(
@@ -1399,7 +1519,9 @@ public:
         int total_swaps = 0;
 
         auto swap_side = [&](MoESideGPU& side, const uint32_t* lcnt) {
-            int swapped = 0;
+            struct SwapPair { int ec, eh; size_t cb, sb, c_off, s_off; };
+            std::vector<SwapPair> batch;
+            size_t off_c = 0, off_s = 0;
             for (int kb : {4, 3}) {
                 std::vector<int> cold_cands, hot_cands;
                 for (int e = 0; e < 256; ++e) {
@@ -1412,37 +1534,39 @@ public:
                 std::sort(hot_cands.begin(), hot_cands.end(), [&](int a, int b) { return lcnt[a] < lcnt[b]; });
 
                 size_t n_pair = std::min(cold_cands.size(), hot_cands.size());
-                bool dirty = false;
-                for (size_t k = 0; k < n_pair && swapped < max_swaps_per_layer; ++k) {
+                for (size_t k = 0; k < n_pair && (int)batch.size() < max_swaps_per_layer; ++k) {
                     int ec = cold_cands[k]; // UVA (hotter!)
                     int eh = hot_cands[k];  // VRAM (colder!)
                     if (lcnt[ec] <= lcnt[eh]) break;
-
                     size_t cb = side.h_code_bytes[ec];
                     size_t sb = side.h_scale_bytes[ec];
-                    CUDA_CHECK(cudaMemcpyAsync(h_swap_c, side.h_codes_dev_ptr[eh], cb, cudaMemcpyDeviceToHost, stream));
-                    CUDA_CHECK(cudaMemcpyAsync(h_swap_s, side.h_scales_dev_ptr[eh], sb, cudaMemcpyDeviceToHost, stream));
-                    CUDA_CHECK(cudaMemcpyAsync(side.h_codes_dev_ptr[eh], side.h_codes_host_ptr[ec], cb, cudaMemcpyHostToDevice, stream));
-                    CUDA_CHECK(cudaMemcpyAsync(side.h_scales_dev_ptr[eh], side.h_scales_host_ptr[ec], sb, cudaMemcpyHostToDevice, stream));
-                    CUDA_CHECK(cudaStreamSynchronize(stream));
-                    std::memcpy(side.h_codes_host_ptr[ec], h_swap_c, cb);
-                    std::memcpy(side.h_scales_host_ptr[ec], h_swap_s, sb);
-
-                    // Swap metadata pointers!
-                    std::swap(side.h_in_vram[ec], side.h_in_vram[eh]);
-                    std::swap(side.h_codes_dev_ptr[ec], side.h_codes_dev_ptr[eh]);
-                    std::swap(side.h_scales_dev_ptr[ec], side.h_scales_dev_ptr[eh]);
-                    std::swap(side.h_codes_host_ptr[ec], side.h_codes_host_ptr[eh]);
-                    std::swap(side.h_scales_host_ptr[ec], side.h_scales_host_ptr[eh]);
-                    dirty = true;
-                    swapped++;
-                    total_swaps++;
-                }
-                if (dirty) {
-                    CUDA_CHECK(cudaMemcpy(side.d_codes_ptrs, side.h_codes_dev_ptr, 256 * sizeof(void*), cudaMemcpyHostToDevice));
-                    CUDA_CHECK(cudaMemcpy(side.d_scales_ptrs, side.h_scales_dev_ptr, 256 * sizeof(void*), cudaMemcpyHostToDevice));
+                    if (off_c + cb > 32 * 1024 * 1024 || off_s + sb > 131072) break;
+                    batch.push_back({ec, eh, cb, sb, off_c, off_s});
+                    off_c += cb;
+                    off_s += sb;
                 }
             }
+            if (batch.empty()) return;
+
+            for (const auto& p : batch) {
+                CUDA_CHECK(cudaMemcpyAsync(h_swap_c + p.c_off, side.h_codes_dev_ptr[p.eh], p.cb, cudaMemcpyDeviceToHost, stream));
+                CUDA_CHECK(cudaMemcpyAsync(h_swap_s + p.s_off, side.h_scales_dev_ptr[p.eh], p.sb, cudaMemcpyDeviceToHost, stream));
+                CUDA_CHECK(cudaMemcpyAsync(side.h_codes_dev_ptr[p.eh], side.h_codes_host_ptr[p.ec], p.cb, cudaMemcpyHostToDevice, stream));
+                CUDA_CHECK(cudaMemcpyAsync(side.h_scales_dev_ptr[p.eh], side.h_scales_host_ptr[p.ec], p.sb, cudaMemcpyHostToDevice, stream));
+            }
+            CUDA_CHECK(cudaStreamSynchronize(stream));
+            for (const auto& p : batch) {
+                std::memcpy(side.h_codes_host_ptr[p.ec], h_swap_c + p.c_off, p.cb);
+                std::memcpy(side.h_scales_host_ptr[p.ec], h_swap_s + p.s_off, p.sb);
+                std::swap(side.h_in_vram[p.ec], side.h_in_vram[p.eh]);
+                std::swap(side.h_codes_dev_ptr[p.ec], side.h_codes_dev_ptr[p.eh]);
+                std::swap(side.h_scales_dev_ptr[p.ec], side.h_scales_dev_ptr[p.eh]);
+                std::swap(side.h_codes_host_ptr[p.ec], side.h_codes_host_ptr[p.eh]);
+                std::swap(side.h_scales_host_ptr[p.ec], side.h_scales_host_ptr[p.eh]);
+                total_swaps++;
+            }
+            CUDA_CHECK(cudaMemcpyAsync(side.d_codes_ptrs, side.h_codes_dev_ptr, 256 * sizeof(void*), cudaMemcpyHostToDevice, stream));
+            CUDA_CHECK(cudaMemcpyAsync(side.d_scales_ptrs, side.h_scales_dev_ptr, 256 * sizeof(void*), cudaMemcpyHostToDevice, stream));
         };
 
         for (int li = 0; li < 40; ++li) {
@@ -1569,7 +1693,7 @@ int main(int argc, char** argv) {
     std::string prompt_ids_str = "9707";
     int max_tokens = 32;
     int max_seq = 4096;
-    double vram_target_mib = 9450.0;
+    double vram_target_mib = 12000.0;
     double pace_ms = 0.0;
     bool use_graph = true;
     bool daemon_mode = false;

@@ -33,3 +33,10 @@ engines/blackwell_q4km/blackwell_q4km.new
 techniques/index.sqlite
 
 third_party/lookatmyquant/
+
+# Unified zako engine binaries & temp files
+engines/zako/zako
+engines/zako/zako-lamq
+engines/zako/zako-cyber
+*.o
+*.so

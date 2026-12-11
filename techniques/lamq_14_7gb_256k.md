@@ -165,3 +165,17 @@ Ditched the `third_party/lookatmyquant` Python/PyTorch/Triton runtime and built 
 - **Verified RTX 5070 Ti Results (256-tok coding decode, `benchmarks/wave21_blackwell_lamq_native.json`)**:
   - **Uncapped**: **`85.43 tok/s` pure** (`77.13 tok/s` e2e, `3.85s` load, `10110.0 MiB` / `62.01%` NVML VRAM, `50.34%` GPU util, `5.09 GiB` RSS) — **`+48.6%` over Wave 20 Python (`57.49 tok/s`)!**
   - **Strict-Cap (`<=70%` NVML VRAM & `<=70%` GPU util, `--pace-ms 0.0`)**: **`85.43 tok/s` pure** (`77.13 tok/s` e2e, `10110.0 MiB` / `62.01%` VRAM, `50.34%` GPU util, `5.09 GiB` RSS, `PASS=True`) — beating Wave 20 strict-cap (`50.86 tok/s` pure / `47.19` e2e)!
+
+## Wave 22 — Unified `zako` Native Engine (LAMQ 262K + Cyber Q4_K_M 131K)
+
+- **Unified Architecture (`engines/zako/`)**: Replaced legacy `engines/blackwell_lamq/`, `engines/blackwell_q4km/`, and `engines/lamq_blackwell/` with a single zero-PyTorch native `sm_120a` engine **`zako`** (`zako` auto-detecting CLI dispatcher + `zako-lamq` + `zako-cyber` + `tools/serve_zako.py`).
+  - Auto-detects `manifest.json` (LAMQ 262K/32K) vs `.q4iq` (Cyber Q4_K_M 131K/16K), auto-maps unified flags (`--model`, `--prompt-ids`, `--max-tokens`), and auto-attaches sibling `.gguf` PLE + `profiles/expert_profile_q4ep.bin` on Cyber.
+- **LAMQ Wave 22 Optimizations (`engines/zako/csrc/lamq/`)**:
+  - Dual-stream `GDN` (`z + a + b` on `stream2` overlapped with `qkv + conv1d` on `stream1`) and dual-stream `FA` (`k + v + idx_qk` on `stream2` overlapped with `q_proj + q_norm_rope` on `stream1`) for `T==1`.
+  - Batched per-side `adapt_hot_experts` (1 sync/side instead of 1,070 per-swap syncs; adapt overhead cut `300 ms -> 202 ms`).
+  - 1-launch `qwen4_replicate_emb_kernel` + BF16 Tensor-Core `cublasGemmEx` MoE prefill (`c >= 4`, zero extra VRAM via `d_w_dequant` partitioning).
+  - Raised default `--vram-target-mib 12000` (landing at `10,960 MiB` = `67.23%` real NVML VRAM <= `70%` cap) and removed `--use_fast_math` on `zako-lamq` for exact IEEE math.
+- **Verified Results (`benchmarks/wave22_zako_unified.json`)**:
+  - **LAMQ Coding 256-tok Decode**: **`87.77 tok/s` pure** (`91.02 tok/s` peak bucket) / **`82.06 tok/s` e2e**, `92.8%` MoE VRAM hit, `10,960 MiB` (`67.23%`) NVML VRAM, `51.39%` GPU util, `4.34 GiB` RSS — **`ALL_PASS=True`**.
+  - **LAMQ Prefill**: **`352.4 tok/s` GPU (`341.3` e2e)** at 2K (`1.79x` vs Wave 21's `197.4 tok/s`, `97.4%` MoE VRAM hit), **`322.1 tok/s` GPU (`318.4` e2e)** at 8K (`98.0%` MoE VRAM hit), `10,962 MiB` (`67.24%`) NVML VRAM.
+  - **Cyber Q4_K_M (Strict Cap)**: **`65.4 tok/s` greedy nospec**, **`130.6 tok/s` DFlash2** (`avg_accept=4.714`), **`64/64` exact match (`0-DIFF PASS`)**, `10,232 MiB` (`62.76%`) NVML VRAM, `20.56%` GPU util, `12.10 GiB` RSS, `12` CPU threads — **`ALL_PASS=True`**.

@@ -455,4 +455,128 @@ __global__ void lamq_moe_ptr_rtr_grouped_sm120_kernel(
     }
 }
 
+
+// ============================================================================
+// Wave 22: 1-Launch Embedding Replicator (replaces T*4 cudaMemcpyAsync calls)
+// ============================================================================
+__global__ void qwen4_replicate_emb_kernel(
+    const __nv_bfloat16* __restrict__ x_emb, // [T, H]
+    __nv_bfloat16* __restrict__ d_h,         // [T, C * H]
+    int T, int C, int H
+) {
+    int64_t idx = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    int64_t total = (int64_t)T * C * H;
+    if (idx >= total) return;
+    int h = (int)(idx % H);
+    int64_t tc = idx / H;
+    int t = (int)(tc / C);
+    d_h[idx] = x_emb[(int64_t)t * H + h];
+}
+
+// ============================================================================
+// Wave 22: Coalesced RTR3/RTR4 Expert Dequant -> BF16 [M, N_DIM] for cuBLAS TC
+// Grid: ((M + 31) / 32), Block: 256 (8 warps, 4 rows/warp)
+// ============================================================================
+template <int N_DIM>
+__global__ void dequant_rtr_expert_bf16_kernel(
+    const uint32_t* __restrict__ e_codes,
+    const __half* __restrict__ e_scales,
+    int kbits,
+    const float* __restrict__ lut_rtr3,
+    const float* __restrict__ lut_rtr4,
+    __nv_bfloat16* __restrict__ w_out, // [M, N_DIM]
+    int M
+) {
+    __shared__ float s_lut[4096];
+    __shared__ uint32_t s_row[8][256];
+
+    const float* lut = (kbits == 3) ? lut_rtr3 : lut_rtr4;
+    const float4* lut4 = reinterpret_cast<const float4*>(lut);
+    float4* slut4 = reinterpret_cast<float4*>(s_lut);
+    #pragma unroll
+    for (int i = threadIdx.x; i < 1024; i += 256) slut4[i] = lut4[i];
+    __syncthreads();
+
+    int warp = threadIdx.x >> 5;
+    int lane = threadIdx.x & 31;
+    int row0 = blockIdx.x * 32 + warp * 4;
+    if (row0 >= M) return;
+
+    int wpr = (N_DIM * kbits + 31) >> 5;
+    int wpr4 = wpr >> 2;
+    uint32_t* my_row = s_row[warp];
+    uint4* my_row4 = reinterpret_cast<uint4*>(my_row);
+
+    #pragma unroll
+    for (int r = 0; r < 4; ++r) {
+        int row = row0 + r;
+        if (row >= M) break;
+
+        const uint4* src4 = reinterpret_cast<const uint4*>(e_codes + (int64_t)row * wpr);
+        for (int i = lane; i < wpr4; i += 32) my_row4[i] = src4[i];
+        __syncwarp();
+
+        float sc = __half2float(e_scales[row]);
+        __nv_bfloat16* dst = w_out + (int64_t)row * N_DIM;
+        if (kbits == 3) {
+            #pragma unroll 8
+            for (int col = lane; col < N_DIM; col += 32) {
+                uint32_t bp = (uint32_t)(N_DIM - 1 - col) * 3u;
+                uint32_t wi = bp >> 5;
+                uint32_t off = bp & 31u;
+                uint32_t lo = my_row[wi];
+                uint32_t hi = (wi + 1 < (uint32_t)wpr) ? my_row[wi + 1] : 0u;
+                uint32_t st = __funnelshift_r(lo, hi, off) & 0xFFFu;
+                dst[col] = __float2bfloat16(s_lut[st] * sc);
+            }
+        } else {
+            #pragma unroll 8
+            for (int col = lane; col < N_DIM; col += 32) {
+                uint32_t bp = (uint32_t)(N_DIM - 1 - col) * 4u;
+                uint32_t wi = bp >> 5;
+                uint32_t off = bp & 31u;
+                uint32_t lo = my_row[wi];
+                uint32_t hi = (wi + 1 < (uint32_t)wpr) ? my_row[wi + 1] : 0u;
+                uint32_t st = __funnelshift_r(lo, hi, off) & 0xFFFu;
+                dst[col] = __float2bfloat16(s_lut[st] * sc);
+            }
+        }
+        __syncwarp();
+    }
+}
+
+template <int N_DIM, int X_DIV>
+__global__ void moe_gather_f32_to_bf16_kernel(
+    const float* __restrict__ x_rot,
+    const int* __restrict__ sorted_tk,
+    __nv_bfloat16* __restrict__ x_bf16,
+    int n_items
+) {
+    int i = blockIdx.x;
+    if (i >= n_items) return;
+    int src_row = sorted_tk[i] / X_DIV;
+    const float* src = x_rot + (int64_t)src_row * N_DIM;
+    __nv_bfloat16* dst = x_bf16 + (int64_t)i * N_DIM;
+    for (int col = threadIdx.x; col < N_DIM; col += blockDim.x) {
+        dst[col] = __float2bfloat16(src[col]);
+    }
+}
+
+template <int M_DIM>
+__global__ void moe_scatter_f32_kernel(
+    const float* __restrict__ y_sorted,
+    const int* __restrict__ sorted_tk,
+    float* __restrict__ y_out,
+    int n_items
+) {
+    int i = blockIdx.x;
+    if (i >= n_items) return;
+    int dst_row = sorted_tk[i];
+    const float* src = y_sorted + (int64_t)i * M_DIM;
+    float* dst = y_out + (int64_t)dst_row * M_DIM;
+    for (int col = threadIdx.x; col < M_DIM; col += blockDim.x) {
+        dst[col] = src[col];
+    }
+}
+
 } // namespace lamq

@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""Thin zero-PyTorch OpenAI-compatible server wrapping native blackwell_lamq --daemon."""
-import argparse, json, subprocess, threading, time, uuid
+"""Zako Engine — Unified OpenAI-compatible HTTP server for both LAMQ and Cyber Q4IQ models."""
+import argparse, glob, json, os, subprocess, sys, threading, time, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from tokenizers import Tokenizer
 
 
-class NativeDaemonClient:
+class ZakoLAMQDaemon:
     def __init__(self, binary: str, model_dir: str, max_seq: int, vram_target_mib: float, pace_ms: float):
-        self.tok = Tokenizer.from_file(f"{model_dir}/tokenizer.json")
+        from tokenizers import Tokenizer
+        self.tok = Tokenizer.from_file(os.path.join(model_dir, "tokenizer.json"))
         self.eos_ids = {248046, 248044, 151645, 151643}
         self.lock = threading.Lock()
         self.proc = subprocess.Popen(
             [
-                binary,
+                binary, "--backend", "lamq",
                 "--model-dir", model_dir,
                 "--max-seq", str(max_seq),
                 "--vram-target-mib", str(vram_target_mib),
@@ -46,17 +46,32 @@ class NativeDaemonClient:
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--binary", default="./engines/blackwell_lamq/blackwell_lamq")
-    ap.add_argument("--model-dir", default="models/Qwen4-35B-A3B-LookAtMyQuant-14.7GB")
+    ap = argparse.ArgumentParser(description="Zako Engine Unified OpenAI Server (Cyber + LAMQ)")
+    ap.add_argument("--binary", default="./engines/zako/zako")
+    ap.add_argument("--model", required=True, help="Path to LAMQ model dir or Cyber .q4iq file/dir")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8080)
     ap.add_argument("--max-seq", type=int, default=4096)
-    ap.add_argument("--vram-target-mib", type=float, default=11150.0)
+    ap.add_argument("--vram-target-mib", type=float, default=12000.0)
     ap.add_argument("--pace-ms", type=float, default=0.0)
-    args = ap.parse_args()
+    args, extra = ap.parse_known_args()
 
-    client = NativeDaemonClient(args.binary, args.model_dir, args.max_seq, args.vram_target_mib, args.pace_ms)
+    # Auto-detect Cyber (.q4iq) -> exec serve_q4km.py pointed at zako-cyber!
+    q4iq = None
+    if args.model.endswith(".q4iq"):
+        q4iq = args.model
+    elif os.path.isdir(args.model) and not os.path.exists(os.path.join(args.model, "manifest.json")):
+        hits = sorted(glob.glob(os.path.join(args.model, "*.q4iq")))
+        if hits:
+            q4iq = hits[0]
+
+    if q4iq is not None:
+        cyber_bin = os.path.join(os.path.dirname(os.path.abspath(args.binary)), "zako-cyber")
+        serve_q4 = os.path.join(os.path.dirname(os.path.abspath(__file__)), "serve_q4km.py")
+        cmd = [sys.executable, serve_q4, "--engine", cyber_bin, "--model", q4iq, "--host", args.host, "--port", str(args.port)] + extra
+        os.execv(sys.executable, cmd)
+
+    client = ZakoLAMQDaemon(args.binary, args.model, args.max_seq, args.vram_target_mib, args.pace_ms)
 
     class Handler(BaseHTTPRequestHandler):
         def _json(self, code, obj):
@@ -69,9 +84,9 @@ def main():
 
         def do_GET(self):
             if self.path == "/v1/models":
-                self._json(200, {"object": "list", "data": [{"id": "blackwell-lamq-qwen4-35b-a3b", "object": "model"}]})
+                self._json(200, {"object": "list", "data": [{"id": "zako-qwen4-35b-a3b", "object": "model"}]})
             else:
-                self._json(200, {"status": "ok"})
+                self._json(200, {"status": "ok", "engine": "zako"})
 
         def do_POST(self):
             n = int(self.headers.get("Content-Length", "0"))
@@ -81,7 +96,7 @@ def main():
                 "id": f"chatcmpl-{uuid.uuid4().hex[:12]}",
                 "object": "chat.completion",
                 "created": int(time.time()),
-                "model": req.get("model", "blackwell-lamq-qwen4-35b-a3b"),
+                "model": req.get("model", "zako-qwen4-35b-a3b"),
                 "choices": [{"index": 0, "message": {"role": "assistant", "content": text}, "finish_reason": "stop"}],
                 "usage": {"prompt_tokens": meta["prompt_len"], "completion_tokens": meta["gen_len"], "total_tokens": meta["prompt_len"] + meta["gen_len"]},
                 "timings": {"decode_tps": meta["decode_tps"], "prefill_tps": meta["prefill_tps"]},
