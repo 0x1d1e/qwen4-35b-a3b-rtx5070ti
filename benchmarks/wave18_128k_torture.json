@@ -1,0 +1,39 @@
+{
+  "wave": 18,
+  "feature": "320mib_full256k_kv_staging_and_128k_niah_torture",
+  "kv_stage_cap_mib": 320,
+  "prompt_tokens": 131072,
+  "needle_depth_tokens": 65500,
+  "prefill_s": 133.617,
+  "prefill_tok_s": 981.0,
+  "prefill_nvml": {
+    "mean_gpu_util_pct": 81.23,
+    "peak_gpu_util_pct": 91.0,
+    "peak_global_vram_mib": 10887.1,
+    "samples": 656
+  },
+  "decode_tokens": 48,
+  "decode_pace_ms": 2.2,
+  "decode_s": 1.9,
+  "decode_tok_s": 24.74,
+  "decode_nvml": {
+    "mean_gpu_util_pct": 62.73,
+    "peak_gpu_util_pct": 78.0,
+    "peak_global_vram_mib": 11371.1,
+    "samples": 37
+  },
+  "niah_needle_found": true,
+  "niah_output": " HYPERION-9183-APEX\nSector: 12\nStatus: Verified\nThe quarterly infrastructure telemetry report records nominal thermal margins across all rack-level cooling loops, steady power distribution efficiency, and balanced NVMe queue",
+  "stream_stats": {
+    "prompt_cached_tokens": 0,
+    "prompt_s": 133.617,
+    "rounds_s": 1.8812,
+    "decode_tokens": 47,
+    "tokens_per_check": 1.0
+  },
+  "peak_vram_mib": 11371.1,
+  "peak_vram_pct": 69.75,
+  "peak_rss_mib": 13416.1,
+  "peak_rss_gib": 13.1,
+  "ALL_PASS": true
+}

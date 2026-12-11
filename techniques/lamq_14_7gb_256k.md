@@ -120,3 +120,13 @@
   - **Post-64K Decode (`48` tok, `pace_ms=2.2`)**: **`25.39 tok/s`**, mean GPU util **`65.78%`** (`<= 70%`)
   - **64K NIAH Recall**: **`True`** (exact first-token hit `KESTREL-7429-OMEGA`)
   - **Hard Caps**: Peak global NVML VRAM **`11,291.1 MiB`** (`69.26% <= 70%`), Peak Host RSS **`12,094.1 MiB`** (`11.81 GiB <= 15 GiB`)
+
+### Wave 18 — 320 MiB Full-256K KV Staging Cap + 128K (`131,072`-tok) NIAH Torture Test
+- **Changes**: Raised `_install_fast_kv_prefill()` GDDR7 `host_q8` staging cap from `96 MiB` (`~90K` ctx) to **`320 MiB`** (`~272 MiB`/layer at full `262,144` ctx) with immediate `del k_g, v_g, ks_g, vs_g` cleanup after `orig_attend`.
+- **Artifact**: `benchmarks/wave18_128k_torture.json`
+- **Setup**: `vram_target=9600`, `prefill_chunk=1024`, `kv_mode=host_q8`, `max_context=262144`, `pace_ms=2.2`, real `131,072`-token prompt with exact passkey needle (`HYPERION-9183-APEX`) buried at 50% depth (token `65,500`).
+- **Results (`ALL_PASS=True`)**:
+  - **128K Prefill**: **`981.0 tok/s`** (`133.617s`), prefill peak NVML VRAM **`10,887.1 MiB`**
+  - **Post-128K Decode (`48` tok, `pace_ms=2.2`)**: **`24.74 tok/s`**, mean GPU util **`62.73%`** (`<= 70%`)
+  - **128K NIAH Recall**: **`True`** (exact first-token hit `HYPERION-9183-APEX`)
+  - **Hard Caps**: Peak global NVML VRAM **`11,371.1 MiB`** (`69.75% <= 70%`), Peak Host RSS **`13,416.1 MiB`** (`13.10 GiB <= 15 GiB`)

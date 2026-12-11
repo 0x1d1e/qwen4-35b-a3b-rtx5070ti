@@ -613,16 +613,21 @@ def _install_fast_kv_prefill() -> None:
                 + (ks[:, :, :end].numel() * ks.element_size() if ks is not None else 0)
                 + (vs[:, :, :end].numel() * vs.element_size() if vs is not None else 0)
             )
-            if nb <= 96 * 1024 * 1024:
+            # Wave 18: 320 MiB staging cap covers full 262,144 (256K) host_q8 KV (~272 MiB/layer)
+            # while staying strictly <= 70% NVML VRAM; release staging immediately after attention.
+            if nb <= 320 * 1024 * 1024:
                 dev = q.device
                 k_g = _copy_kv_heads_async(k, end, dev)
                 v_g = _copy_kv_heads_async(v, end, dev)
                 ks_g = _copy_kv_heads_async(ks, end, dev) if ks is not None else None
                 vs_g = _copy_kv_heads_async(vs, end, dev) if vs is not None else None
-                return orig_attend(
-                    q, iq, compressed, (k_g, v_g, ks_g, vs_g), pos, budget, gs, mode_id, host,
-                    end=end, dynamic=dynamic, sparse=sparse, ring=None, ring_min_pos=None,
-                )
+                try:
+                    return orig_attend(
+                        q, iq, compressed, (k_g, v_g, ks_g, vs_g), pos, budget, gs, mode_id, host,
+                        end=end, dynamic=dynamic, sparse=sparse, ring=None, ring_min_pos=None,
+                    )
+                finally:
+                    del k_g, v_g, ks_g, vs_g
         return orig_attend(
             q, iq, compressed, buffers, pos, budget, gs, mode_id, host,
             end=end, dynamic=dynamic, sparse=sparse, ring=ring, ring_min_pos=ring_min_pos,
