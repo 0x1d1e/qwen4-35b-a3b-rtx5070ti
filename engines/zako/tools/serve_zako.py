@@ -75,7 +75,7 @@ class ZakoLAMQDaemon:
             bufsize=1,
         )
 
-    def generate(self, req_body: dict, default_max_tokens: int = 16384):
+    def generate(self, req_body: dict, default_max_tokens: int = 32768):
         messages = req_body.get("messages", [])
         ctk = req_body.get("chat_template_kwargs") or {}
         effort = str(req_body.get("reasoning_effort", ctk.get("reasoning_effort", "high"))).lower()
@@ -131,7 +131,7 @@ def main():
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8080)
     ap.add_argument("--max-seq", type=int, default=262144)
-    ap.add_argument("--max-tokens", type=int, default=16384)
+    ap.add_argument("--max-tokens", type=int, default=32768)
     ap.add_argument("--vram-target-mib", type=float, default=12000.0)
     ap.add_argument("--pace-ms", type=float, default=0.0)
     ap.add_argument("--sampling-preset", choices=["qwen4", "greedy"], default="qwen4")

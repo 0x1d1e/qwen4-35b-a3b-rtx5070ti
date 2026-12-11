@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Launch exclusive Blackwell sm_120a Q4_K_M server (frozen 131,072 ctx, 16,384 max gen, <=70% VRAM, <=12 CPU cores, <=15 GiB host RAM)
+# Launch exclusive Blackwell sm_120a Q4_K_M server (frozen 131,072 ctx, 32,768 max gen, <=70% VRAM, <=12 CPU cores, <=15 GiB host RAM)
 set -euo pipefail
 . "$(dirname "$0")/common.sh"
 
@@ -44,6 +44,7 @@ exec env PYTHONNOUSERSITE=1 "$PY_BIN" "$BW_SERVE" \
   --dflash "$DFLASH2_Q4IQ" \
   --tokenizer "$TOKENIZER_DIR" \
   --max-seq "$FROZEN_CTX" \
+  --max-tokens "$FROZEN_MAX_GEN" \
   --kv-mode "$KV_MODE" \
   --mode "$MODE" \
   --max-slots "$MAX_SLOTS" \

@@ -11,7 +11,7 @@ export BW_SERVE="$QWEN4_ROOT/engines/zako/tools/serve_zako.py"
 export BW_PROFILE="$QWEN4_ROOT/engines/zako/profiles/expert_profile_q4ep.bin"
 export LLAMA_SERVER="$QWEN4_ROOT/engines/baselines/llama-server-sm120/llama-server"
 export FROZEN_CTX=131072
-export FROZEN_MAX_GEN=16384
+export FROZEN_MAX_GEN=32768
 # Strict operational caps: <=12 CPU cores, <=70% peak VRAM (11,412 MiB of 16,303 MiB)
 export BW_CPU_THREADS="${BW_CPU_THREADS:-12}"
 export BW_VRAM_CAP_MB="${BW_VRAM_CAP_MB:-10850}"

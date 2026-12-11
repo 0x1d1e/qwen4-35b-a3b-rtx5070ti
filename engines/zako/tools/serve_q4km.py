@@ -1023,7 +1023,7 @@ def make_handler(ctx: ServerContext):
             include_usage = bool((body.get("stream_options") or {}).get("include_usage", False))
             max_tokens = body.get("max_completion_tokens") or body.get("max_tokens") or ctx.default_max_tokens
             try:
-                max_tokens = max(1, min(16384, int(max_tokens)))
+                max_tokens = max(1, min(32768, int(max_tokens)))
             except Exception:
                 max_tokens = ctx.default_max_tokens
 
@@ -1629,7 +1629,7 @@ def main() -> None:
     ap.add_argument("--mode", choices=["hybrid", "hybrid-copy", "dflash2", "nospec"], default="dflash2", help="Decode mode (default: dflash2)")
     ap.add_argument("--max-slots", type=int, default=1, help="Concurrent slots (>1 enables --serve-batch)")
     ap.add_argument("--reasoning-effort", choices=["xhigh", "high", "low", "off"], default="high", help="Default Qwen4 reasoning effort")
-    ap.add_argument("--max-tokens", type=int, default=16384, help="Default max_tokens when omitted by client")
+    ap.add_argument("--max-tokens", type=int, default=32768, help="Default max_tokens when omitted by client")
     ap.add_argument("--sampling-preset", choices=["qwen4", "greedy"], default="qwen4", help="Mode-aware sampling preset (qwen4: thinking 1.0/0.95/20/pres=0, non-thinking 0.7/0.8/20/pres=1.5; greedy: 0-DIFF)")
     ap.add_argument("--default-temperature", type=float, default=None, help="Optional static override for default sampling temperature")
     ap.add_argument("--default-top-p", type=float, default=None, help="Optional static override for default nucleus top_p")
