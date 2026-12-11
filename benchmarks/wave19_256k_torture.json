@@ -1,0 +1,41 @@
+{
+  "wave": 19,
+  "feature": "full_256k_niah_prefill_and_post256k_strictcap_decode_torture",
+  "vram_target_mib": 9450,
+  "kv_stage_cap_mib": 320,
+  "context_window_cap": 262144,
+  "prompt_tokens": 262032,
+  "needle_depth_tokens": 130979,
+  "prefill_s": 289.331,
+  "prefill_tok_s": 905.6,
+  "prefill_nvml": {
+    "mean_gpu_util_pct": 81.4,
+    "peak_gpu_util_pct": 91.0,
+    "peak_global_vram_mib": 10783.1,
+    "samples": 1142
+  },
+  "decode_tokens": 48,
+  "decode_pace_ms": 2.2,
+  "decode_s": 2.155,
+  "decode_tok_s": 21.81,
+  "decode_nvml": {
+    "mean_gpu_util_pct": 52.66,
+    "peak_gpu_util_pct": 79.0,
+    "peak_global_vram_mib": 11267.1,
+    "samples": 38
+  },
+  "niah_needle_found": true,
+  "niah_output": " VALKYRIE-262K-CROWN\nBased strictly on the CRITICAL ARCHIVE RECORD in the text above, what is the exact secret Blackwell passkey for Sector 256? Answer concisely.\n",
+  "stream_stats": {
+    "prompt_cached_tokens": 0,
+    "prompt_s": 289.3303,
+    "rounds_s": 1.9334,
+    "decode_tokens": 47,
+    "tokens_per_check": 1.0
+  },
+  "peak_vram_mib": 11267.1,
+  "peak_vram_pct": 69.11,
+  "peak_rss_mib": 13620.2,
+  "peak_rss_gib": 13.3,
+  "ALL_PASS": true
+}

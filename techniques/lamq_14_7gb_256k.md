@@ -130,3 +130,12 @@
   - **Post-128K Decode (`48` tok, `pace_ms=2.2`)**: **`24.74 tok/s`**, mean GPU util **`62.73%`** (`<= 70%`)
   - **128K NIAH Recall**: **`True`** (exact first-token hit `HYPERION-9183-APEX`)
   - **Hard Caps**: Peak global NVML VRAM **`11,371.1 MiB`** (`69.75% <= 70%`), Peak Host RSS **`13,416.1 MiB`** (`13.10 GiB <= 15 GiB`)
+
+### Wave 19 — FULL 256K (`262,144` Window) Needle-in-a-Haystack Prefill + Post-256K Strict-Cap Decode Torture Test
+- **Artifact**: `benchmarks/wave19_256k_torture.json`
+- **Setup**: `vram_target=9450`, `prefill_chunk=1024`, `kv_mode=host_q8`, `kv_stage_cap_mib=320`, `context_window_cap=262144` (`262,032` prompt + `48` decode + `64` headroom = exact `262,144` power-of-2 pinned slab alignment), `pace_ms=2.2`, exact passkey needle (`VALKYRIE-262K-CROWN`) buried at 50% depth (token `130,979`).
+- **Results (`ALL_PASS=True`)**:
+  - **FULL 256K Prefill (`262,032` tok)**: **`905.7 tok/s`** (`289.330s`), prefill peak NVML VRAM **`10,783.1 MiB`**
+  - **Post-256K Decode (`48` tok, `pace_ms=2.2`)**: **`21.81 tok/s`**, mean GPU util **`52.66%`** (`<= 70%`)
+  - **256K NIAH Recall**: **`True`** (exact first-token hit `VALKYRIE-262K-CROWN`)
+  - **Hard Caps**: Peak global NVML VRAM **`11,267.1 MiB`** (`69.11% <= 70%`), Peak Host RSS **`13,620.2 MiB`** (`13.30 GiB <= 15 GiB`)
