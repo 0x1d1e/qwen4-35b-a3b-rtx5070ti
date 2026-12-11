@@ -1,0 +1,46 @@
+{
+  "wave": 21,
+  "engine": "engines/blackwell_lamq/blackwell_lamq (standalone zero-PyTorch C++/CUDA sm_120a)",
+  "model": "shinmegamiboson/Qwen4-35B-A3B-LookAtMyQuant-14.7GB",
+  "gpu": "NVIDIA GeForce RTX 5070 Ti (16,303 MiB, SM 12.0, 70 SM)",
+  "parity_vs_pytorch_ref": "64/64 exact pre-SplitK; 48/64 exact under Split-K + fast_math (1-ULP tie at tok 48)",
+  "runs": [
+    {
+      "name": "uncapped_coding_256tok",
+      "pace_ms": 0.0,
+      "vram_target_mib": 11150,
+      "load_s": 3.85,
+      "pure_decode_tps": 85.43,
+      "e2e_decode_tps": 77.13,
+      "prefill_tps": 63.8,
+      "moe_vram_hit_pct": 91.3,
+      "peak_nvml_vram_mib": 10110.0,
+      "peak_nvml_vram_pct": 62.01,
+      "mean_active_gpu_util_pct": 50.34,
+      "rss_gib": 5.09,
+      "strict_cap_pass": true
+    },
+    {
+      "name": "strict_cap_coding_256tok_p3.5",
+      "pace_ms": 3.5,
+      "vram_target_mib": 11150,
+      "load_s": 3.22,
+      "pure_decode_tps": 64.63,
+      "e2e_decode_tps": 59.78,
+      "prefill_tps": 69.0,
+      "moe_vram_hit_pct": 91.3,
+      "peak_nvml_vram_mib": 10110.0,
+      "peak_nvml_vram_pct": 62.01,
+      "mean_active_gpu_util_pct": 49.3,
+      "rss_gib": 5.09,
+      "strict_cap_pass": true
+    }
+  ],
+  "wave20_python_baseline": {
+    "uncapped_pure_tps": 57.49,
+    "uncapped_e2e_tps": 52.93,
+    "strict_cap_pure_tps": 50.86,
+    "strict_cap_e2e_tps": 47.19,
+    "rss_gib": 13.3
+  }
+}

@@ -150,3 +150,18 @@
   - **256-tok Coding Baseline (static knapsack)**: `49.94 tok/s` pure (`46.02` e2e), `76.97%` GPU, `10,409.1 MiB` VRAM
   - **Wave 20 Adapted Uncapped (`pace_ms=0`)**: **`57.49 tok/s` pure** (**`+15.1%`**, new all-time record!) / **`52.93 tok/s` e2e**, `75.62%` GPU, `10,449.1 MiB` VRAM, `0-DIFF=True`
   - **Wave 20 Adapted Strict-Cap (`pace_ms=2.2`)**: **`50.86 tok/s` pure** (new all-time strict-cap record!) / **`47.19 tok/s` e2e**, **`69.74%` GPU** (`<= 70%`), **`10,489.1 MiB` VRAM** (`64.3%`), `0-DIFF=True`
+
+
+## Wave 21 — Standalone Zero-PyTorch Native C++/CUDA `sm_120a` Engine (`engines/blackwell_lamq/`)
+
+Ditched the `third_party/lookatmyquant` Python/PyTorch/Triton runtime and built our own standalone zero-PyTorch C++/CUDA `sm_120a` engine (`engines/blackwell_lamq/blackwell_lamq`) from scratch:
+
+- **Architecture & Kernels (`engines/blackwell_lamq/csrc/`)**:
+  - Zero-copy mmap safetensors loader + zero-dep C++ JSON parser + pure C++ CPU `PackedQwen4EmbedCPU` & `FlashPLENgramCPU` (`3.2–3.7s` cold load, `~5.0 GiB` RSS vs `13.3 GiB` Python).
+  - Full 40-layer Dual-Stream CUDA Graph (`stream` + `stream2` overlapping Shared Expert with `RTR + MoE`, and `block_inject` with `HC down_q/up_q`).
+  - Fused `qwen4_hc_rmsnorm_fwht8192_sm120_kernel`, fused `down_q + silu_div(0.25)`, fused `up_q + inline RHT(256)` (`32` rows/block), warp-shuffle FWHT (`0` integer divs, `5` fewer barriers), coalesced smem-staged `LM5` (`1.0x` global traffic vs `12.8x`), fused `moe_mid_fused_sm120_kernel` (`GU RHT_out + SwiGLU + DN RHT_in`), 64-row/block `DN` MoE kernel, fused `qwen4_moe_reduce_hc_combine_sm120_kernel`, and GQA-8 Split-K Coalesced `int4` QSA Attention (`qwen4_qsa_attend_gqa8_splitk_kernel`, 8x less KV traffic, zero context-length creep).
+  - Pointer-table hybrid VRAM/UVA MoE (`rtr4`-first, `65/35` `gu`/`dn` split) with pinned async zero-VRAM live hot-expert swapping (`~90.5%` live VRAM hit rate).
+  - Grouped multi-token prefill MoE (`lamq_moe_ptr_rtr_grouped_sm120_kernel`, 16 tokens/expert read) + thin OpenAI server `engines/blackwell_lamq/tools/serve_blackwell_lamq.py`.
+- **Verified RTX 5070 Ti Results (256-tok coding decode, `benchmarks/wave21_blackwell_lamq_native.json`)**:
+  - **Uncapped**: **`85.43 tok/s` pure** (`77.13 tok/s` e2e, `3.85s` load, `10110.0 MiB` / `62.01%` NVML VRAM, `50.34%` GPU util, `5.09 GiB` RSS) — **`+48.6%` over Wave 20 Python (`57.49 tok/s`)!**
+  - **Strict-Cap (`<=70%` NVML VRAM & `<=70%` GPU util, `--pace-ms 0.0`)**: **`85.43 tok/s` pure** (`77.13 tok/s` e2e, `10110.0 MiB` / `62.01%` VRAM, `50.34%` GPU util, `5.09 GiB` RSS, `PASS=True`) — beating Wave 20 strict-cap (`50.86 tok/s` pure / `47.19` e2e)!
