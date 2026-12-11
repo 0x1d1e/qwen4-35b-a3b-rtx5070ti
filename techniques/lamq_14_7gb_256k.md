@@ -93,3 +93,11 @@
   - `2,048`-tok prefill: **`749.3 tok/s`** (`2.733s`, **`8.00x`** vs Wave 6 `93.7`), peak VRAM **`11,249.1 MiB`** (`69.0%`), **`0-DIFF=True`**.
   - `8,192`-tok prefill: **`771.2 tok/s`** (`10.622s`, **`2.27x`** vs Wave 13 `339.3`, **`3.99x`** vs Wave 7 `193.3`), peak VRAM **`11,293.1 MiB`** (`69.3%`).
   - `16,384`-tok prefill: **`784.3 tok/s`** (`20.889s`, **`3.63x`** vs Wave 13 `215.8`), peak VRAM **`11,329.1 MiB`** (`69.5%` <= 70%), RSS **`11,005.2 MiB`** (`10.75 GiB` <= 15 GiB).
+
+### Wave 15 — BF16 Tensor-Core `packed_matmul` (`BT=32, BM=32, BN=64, precise=False`) + Real `32K` Prefill (`benchmarks/wave15_32k_and_tile_squeeze.json`)
+- Swept RTX 5070 Ti `SM 12.0` (`70 SM`, `101,376 B` smem/block) `packed_matmul` tiles: switching `precise=True` (FP32 software dot) -> `precise=False` (native Blackwell BF16 Tensor Cores) at `BT=32, BM=32, BN=64` cut Layer 0 `GU+DN` from `19.24 ms -> 9.67 ms` (**`1.99x` faster**) with **`0.0e+00` bitwise identical output** (`x_in` is already BF16).
+- **Results (`vram_target=9600`, `chunk=1024`, `ALL_PASS=True`) — flat `O(N)` ~850–865 tok/s from 2K to 32K**:
+  - `2,048`-tok prefill: **`850.9 tok/s`** (`2.407s`, **`9.08x`** vs Wave 6 `93.7`), peak VRAM **`11,289.1 MiB`** (`69.2%`), **`0-DIFF=True`**.
+  - `8,192`-tok prefill: **`864.7 tok/s`** (`9.474s`, **`4.47x`** vs Wave 7 `193.3`), peak VRAM **`11,333.1 MiB`** (`69.5%`).
+  - `16,384`-tok prefill: **`864.1 tok/s`** (`18.960s`, **`4.00x`** vs Wave 13 `215.8`), peak VRAM **`11,369.1 MiB`** (`69.7%`).
+  - `32,768`-tok (`32K`) real prefill: **`846.6 tok/s`** (`38.707s`), peak VRAM **`11,267.1 MiB`** (`69.1%` <= 70%), RSS **`11,339.9 MiB`** (`11.07 GiB` <= 15 GiB).

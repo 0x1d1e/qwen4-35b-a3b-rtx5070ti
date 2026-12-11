@@ -450,7 +450,7 @@ def _install_bulk_dma_prefill() -> None:
             packed_matmul(
                 x_in, codes_si, scales_si, fmt_si, side.m, side.n, lut=lut_si,
                 block_expert=be, block_pairs=bp_global, n_pairs=S, x_div=x_div,
-                BLOCK_T=block_t, out=y, precise=True,
+                BLOCK_T=block_t, BLOCK_M=32, BLOCK_N=64, out=y, precise=False,
             )
         return y
 
