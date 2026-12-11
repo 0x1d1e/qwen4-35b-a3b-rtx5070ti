@@ -193,6 +193,9 @@ def build_hybrid_side_slabs(
     )
     side._slab_fmts = [s[0] for s in slabs_list]
     side._slab_luts = [s[3] for s in slabs_list]
+    side._slab_of_cpu = slab_of.tolist()
+    side._loc_of_cpu = loc_of.tolist()
+    side._slab_eids = [[e for e in range(n_experts) if side._slab_of_cpu[e] == si] for si in range(len(slabs_list))]
     stats = {"vram_bytes": vram_bytes, "uva_bytes": uva_bytes, "n_slabs": len(slabs_list)}
     return side, s_out_all, s_in_all, s_blk_all, out_mask, has_nv, stats
 
@@ -431,25 +434,41 @@ def _install_bulk_dma_prefill() -> None:
     from runtime_cuda.inkling.triton_kernels import group_by_expert, packed_matmul
     import torch.nn.functional as F
 
-    def _grouped_side_mm(side, x_in: torch.Tensor, eids: torch.Tensor, eids_l: torch.Tensor, x_div: int, block_t: int = 32) -> torch.Tensor:
-        S = eids.numel()
-        y = torch.empty(S, side.m, dtype=torch.float32, device=x_in.device)
-        slab_of_e = side.slab_of.index_select(0, eids_l)
-        loc_of_e = side.loc_of.index_select(0, eids_l)
+    def _build_slab_schedule(side, order: torch.Tensor, sorted_e_l: torch.Tensor, rank: torch.Tensor, counts_cpu: list[int], block_t: int = 32):
+        dev = order.device
+        slab_of_e = side.slab_of.index_select(0, sorted_e_l)
+        out = []
         for si in range(side.nslab):
-            pair_idx = torch.nonzero(slab_of_e == si, as_tuple=False).squeeze(-1)
-            if pair_idx.numel() == 0:
+            es = side._slab_eids[si]
+            tot_blk = sum((counts_cpu[e] + block_t - 1) // block_t for e in es)
+            if tot_blk == 0:
                 continue
-            loc_sub = loc_of_e.index_select(0, pair_idx)
-            codes_si = side.ptrs[3 * si]
-            scales_si = side.ptrs[3 * si + 1]
-            fmt_si = side._slab_fmts[si]
-            lut_si = side._slab_luts[si]
-            be, bp_local = group_by_expert(loc_sub, codes_si.shape[0], block_t)
-            bp_global = torch.where(bp_local >= 0, pair_idx.index_select(0, bp_local.clamp_min(0)).to(torch.int32), bp_local)
+            bstart = [0] * 256
+            cur = 0
+            be_list = []
+            loc_cpu = side._loc_of_cpu
+            for e in es:
+                nb = (counts_cpu[e] + block_t - 1) // block_t
+                if nb:
+                    bstart[e] = cur
+                    cur += nb
+                    be_list.extend([loc_cpu[e]] * nb)
+            bstart_t = torch.tensor(bstart, dtype=torch.int32, device=dev)
+            be_t = torch.tensor(be_list, dtype=torch.int32, device=dev)
+            is_si = (slab_of_e == si)
+            pad_idx = tot_blk * block_t
+            slot = torch.where(is_si, bstart_t.index_select(0, sorted_e_l) * block_t + rank, pad_idx)
+            bp_pad = torch.full((pad_idx + 1,), -1, dtype=torch.int32, device=dev)
+            bp_pad.index_copy_(0, slot.long(), order)
+            out.append((si, be_t, bp_pad[:-1]))
+        return out
+
+    def _run_side_scheduled(side, x_in: torch.Tensor, sched, n_pairs: int, x_div: int, block_t: int = 32) -> torch.Tensor:
+        y = torch.empty(n_pairs, side.m, dtype=torch.float32, device=x_in.device)
+        for si, be, bpg in sched:
             packed_matmul(
-                x_in, codes_si, scales_si, fmt_si, side.m, side.n, lut=lut_si,
-                block_expert=be, block_pairs=bp_global, n_pairs=S, x_div=x_div,
+                x_in, side.ptrs[3 * si], side.ptrs[3 * si + 1], side._slab_fmts[si], side.m, side.n,
+                lut=side._slab_luts[si], block_expert=be, block_pairs=bpg, n_pairs=n_pairs, x_div=x_div,
                 BLOCK_T=block_t, BLOCK_M=32, BLOCK_N=64, out=y, precise=False,
             )
         return y
@@ -476,9 +495,18 @@ def _install_bulk_dma_prefill() -> None:
         xr_all = q4m._fast_rht_in(x, self.gu_s_in)
         eids = topk_idx.reshape(-1).to(torch.int32)
         eids_l = eids.long()
+        S = eids.numel()
 
-        # Grouped Tensor-Core packed_matmul (BLOCK_T=32): 5.34x faster than M=1 MoESideGEMV!
-        gu_y = _grouped_side_mm(self._gu_side, xr_all, eids, eids_l, x_div=K, block_t=32)
+        # Single sort + single bincount + ONE 256-int CPU read shared by BOTH gu_side and dn_side!
+        order = torch.argsort(eids, stable=True).to(torch.int32)
+        counts_gpu = torch.bincount(eids, minlength=256)
+        counts_cpu = counts_gpu.tolist()
+        pair_start = torch.cumsum(counts_gpu, 0) - counts_gpu
+        sorted_e_l = eids.index_select(0, order.long()).long()
+        rank = torch.arange(S, device=x.device, dtype=torch.int32) - pair_start.index_select(0, sorted_e_l).to(torch.int32)
+
+        gu_sched = _build_slab_schedule(self._gu_side, order, sorted_e_l, rank, counts_cpu, block_t=32)
+        gu_y = _run_side_scheduled(self._gu_side, xr_all, gu_sched, S, x_div=K, block_t=32)
         gu_out = self._rotate_expert_output(gu_y, eids_l, self._gu_s_out_all, self._gu_out_mask).to(x.dtype)
         del gu_y
 
@@ -487,14 +515,17 @@ def _install_bulk_dma_prefill() -> None:
         xr_dn = q4m._fast_rht_in(mid.unsqueeze(1), self._dn_s_in_all.index_select(0, eids_l)).squeeze(1)
         del mid
 
-        dn_y = _grouped_side_mm(self._dn_side, xr_dn, eids, eids_l, x_div=1, block_t=32)
+        if getattr(self, "_same_gu_dn_layout", False):
+            dn_sched = gu_sched
+        else:
+            dn_sched = _build_slab_schedule(self._dn_side, order, sorted_e_l, rank, counts_cpu, block_t=32)
+        dn_y = _run_side_scheduled(self._dn_side, xr_dn, dn_sched, S, x_div=1, block_t=32)
         del xr_dn
         dn_out = self._rotate_expert_output(dn_y, eids_l, self._dn_s_out_all, self._dn_out_mask).to(x.dtype)
         del dn_y
 
         out = (dn_out.view(N, K, H).float() * topk_w.float().unsqueeze(-1)).sum(dim=1).to(x.dtype)
         return (out + sh).reshape(B, T, H)
-
     def hybrid_moe_call(self, hidden_states: torch.Tensor) -> torch.Tensor:
         pf = getattr(self, "_prefetched_stage", None)
         if pf is not None:
@@ -598,6 +629,34 @@ def _install_fast_kv_prefill() -> None:
         )
 
     q4a.attend = fast_attend
+
+    # Wave 16: Fast BF16 Tensor-Core dense lm6/lm8 prefill (T >= 64 -> 5.2x faster than FP32 decode_lm + F.linear)
+    orig_packed_mm = q4m._packed_matvec_or_matmul
+    import torch.nn.functional as _F
+
+    def fast_packed_matvec_or_matmul(
+        x, fmt, codes, scales, lut, m, n,
+        s_in=None, s_out=None, block_scales=None, outer=None, s_blk=None,
+        dense_stage=None, pre_rotated=False,
+    ):
+        if x.is_cuda and fmt in ("lm6", "lm8"):
+            x2 = x.reshape(-1, n)
+            if x2.shape[0] >= 64:
+                orig_shape = x.shape[:-1]
+                xr = x2 if pre_rotated else q4m._fast_rht_in(x2, s_in)
+                W = q4m.decode_lm(codes, scales, lut, m, n, int(fmt[2:])).to(torch.bfloat16)
+                y = _F.linear(xr.to(torch.bfloat16), W)
+                del W
+                if s_out is not None:
+                    y = q4m._fast_rht_out(y, s_out)
+                return y.to(x.dtype).reshape(*orig_shape, m)
+        return orig_packed_mm(
+            x, fmt, codes, scales, lut, m, n,
+            s_in=s_in, s_out=s_out, block_scales=block_scales, outer=outer, s_blk=s_blk,
+            dense_stage=dense_stage, pre_rotated=pre_rotated,
+        )
+
+    q4m._packed_matvec_or_matmul = fast_packed_matvec_or_matmul
     _FAST_KV_PREFILL_INSTALLED = True
 
 

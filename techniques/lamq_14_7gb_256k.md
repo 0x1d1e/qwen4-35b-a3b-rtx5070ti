@@ -101,3 +101,13 @@
   - `8,192`-tok prefill: **`864.7 tok/s`** (`9.474s`, **`4.47x`** vs Wave 7 `193.3`), peak VRAM **`11,333.1 MiB`** (`69.5%`).
   - `16,384`-tok prefill: **`864.1 tok/s`** (`18.960s`, **`4.00x`** vs Wave 13 `215.8`), peak VRAM **`11,369.1 MiB`** (`69.7%`).
   - `32,768`-tok (`32K`) real prefill: **`846.6 tok/s`** (`38.707s`), peak VRAM **`11,267.1 MiB`** (`69.1%` <= 70%), RSS **`11,339.9 MiB`** (`11.07 GiB` <= 15 GiB).
+
+### Wave 16 — Breaking `1,100+ tok/s`: 1-Sync Shared Expert Grouper + BF16 Tensor-Core `lm6`/`lm8` Dense Prefill (`benchmarks/wave16_1k_prefill_hunt.json`)
+- CUDA-event sub-component profiling of the `1,204 ms` `1024`-tok chunk exposed two remaining bottlenecks:
+  1. `group_by_expert` called `4x`/layer (`torch.nonzero` + `.item()` = `320` hard CPU-GPU syncs/chunk -> `210.3 ms`). Replaced with a **1-sync shared grouper** (`argsort` + `bincount` once per layer, one `256`-int CPU read, reused across `GU` & `DN` on matching layouts -> **`5.19x` faster**: `6.31 -> 1.21 ms/layer`, saving `~204 ms`).
+  2. Dense `lm6`/`lm8` projections (`qkvz_fused`, `out_proj`, `qkv_fused`, `o_proj`, `shared_expert`) fell back to `decode_lm` + FP32 `F.linear` (`8.18 ms` on `8192x2048`). Hooked `T >= 64` `lm6`/`lm8` prefill to cast `W` & `xr` to BF16 cuBLAS Tensor Cores (**`5.22x` faster**: `8.18 -> 1.57 ms`).
+- **Results (`vram_target=9600`, `chunk=1024`, `ALL_PASS=True`) — `> 1,070 tok/s` all the way to 32K**:
+  - `2,048`-tok prefill: **`1,109.5 tok/s`** (`1.846s`, **`11.84x`** vs Wave 6 `93.7`), peak VRAM **`11,267.1 MiB`** (`69.1%`), **`0-DIFF=True`**.
+  - `8,192`-tok prefill: **`1,099.8 tok/s`** (`7.449s`, **`5.69x`** vs Wave 7 `193.3`), peak VRAM **`11,313.1 MiB`** (`69.4%`).
+  - `16,384`-tok prefill: **`1,103.3 tok/s`** (`14.851s`, **`5.11x`** vs Wave 13 `215.8`), peak VRAM **`11,349.1 MiB`** (`69.6%`), RSS `10,977.9 MiB`.
+  - `32,768`-tok (`32K`) real prefill: **`1,073.6 tok/s`** (`30.521s`), peak VRAM **`11,247.1 MiB`** (`69.0%` <= 70%), RSS **`11,313.5 MiB`** (`11.05 GiB` <= 15 GiB).

@@ -1,0 +1,55 @@
+{
+  "wave": 16,
+  "feature": "1sync_shared_grouper_plus_bf16_lm8_dense_prefill_plus_bf16_moe_packed_mm_plus_per_head_kv_plus_ping_pong_L+1",
+  "load_stats": {
+    "expert_vram_bytes": 7305527296,
+    "expert_uva_bytes": 5399019520,
+    "hot_per_layer": 146.0,
+    "hot_knapsack_minmax": [
+      123,
+      189
+    ],
+    "vram_allocated_mib": 8989.3,
+    "vram_reserved_mib": 9092.0,
+    "expert_vram_mib": 6967.1,
+    "expert_uva_mib": 5148.9,
+    "kv_mode": "host_q8",
+    "max_context": 262144,
+    "max_tokens": 32768,
+    "tuning_file": "/home/kosal/gemini-workspace/qwen4-35b-a3b-rtx5070ti/profiles/nvidia-geforce-rtx-5070-ti_sm120_70sm.json"
+  },
+  "results": {
+    "ctx_2048": {
+      "prompt_tokens": 2048,
+      "prefill_s": 1.846,
+      "prefill_tok_s": 1109.5,
+      "peak_vram_mib": 11267.1,
+      "zero_diff": true
+    },
+    "ctx_8192": {
+      "prompt_tokens": 8192,
+      "prefill_s": 7.449,
+      "prefill_tok_s": 1099.8,
+      "peak_vram_mib": 11313.1
+    },
+    "ctx_16384": {
+      "prompt_tokens": 16384,
+      "prefill_s": 14.851,
+      "prefill_tok_s": 1103.3,
+      "peak_vram_mib": 11349.1,
+      "rss_mib": 10977.9
+    },
+    "ctx_32768": {
+      "prompt_tokens": 32768,
+      "prefill_s": 30.521,
+      "prefill_tok_s": 1073.6,
+      "peak_vram_mib": 11247.1,
+      "rss_mib": 11313.5
+    }
+  },
+  "zero_diff_256": true,
+  "zero_diff_2k": true,
+  "peak_vram_mib": 11349.1,
+  "peak_rss_mib": 11313.5,
+  "ALL_PASS": true
+}
