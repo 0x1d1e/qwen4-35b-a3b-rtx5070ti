@@ -111,3 +111,12 @@
   - `8,192`-tok prefill: **`1,099.8 tok/s`** (`7.449s`, **`5.69x`** vs Wave 7 `193.3`), peak VRAM **`11,313.1 MiB`** (`69.4%`).
   - `16,384`-tok prefill: **`1,103.3 tok/s`** (`14.851s`, **`5.11x`** vs Wave 13 `215.8`), peak VRAM **`11,349.1 MiB`** (`69.6%`), RSS `10,977.9 MiB`.
   - `32,768`-tok (`32K`) real prefill: **`1,073.6 tok/s`** (`30.521s`), peak VRAM **`11,247.1 MiB`** (`69.0%` <= 70%), RSS **`11,313.5 MiB`** (`11.05 GiB` <= 15 GiB).
+
+### Wave 17 — 64K (`65,536`-tok) Needle-in-a-Haystack Prefill + Post-64K Strict-Cap Decode Torture Test
+- **Artifact**: `benchmarks/wave17_64k_torture.json`
+- **Setup**: `vram_target=9600`, `prefill_chunk=1024`, `kv_mode=host_q8`, `max_context=262144`, `pace_ms=2.2`, real `65,536`-token prompt with exact passkey needle (`KESTREL-7429-OMEGA`) buried at 50% depth (token `32,733`).
+- **Results (`ALL_PASS=True`)**:
+  - **64K Prefill**: **`1,034.8 tok/s`** (`63.329s`), prefill peak NVML VRAM **`10,807.1 MiB`**
+  - **Post-64K Decode (`48` tok, `pace_ms=2.2`)**: **`25.39 tok/s`**, mean GPU util **`65.78%`** (`<= 70%`)
+  - **64K NIAH Recall**: **`True`** (exact first-token hit `KESTREL-7429-OMEGA`)
+  - **Hard Caps**: Peak global NVML VRAM **`11,291.1 MiB`** (`69.26% <= 70%`), Peak Host RSS **`12,094.1 MiB`** (`11.81 GiB <= 15 GiB`)
