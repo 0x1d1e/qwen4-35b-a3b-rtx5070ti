@@ -1,0 +1,474 @@
+{
+  "schema": "qwen4.quality.result",
+  "schema_version": 1,
+  "generated_at_utc": "2026-12-11T05:35:12Z",
+  "provenance": {
+    "command_line": "scripts/quality_check.py --url http://127.0.0.1:8088 --model zako-qwen4-35b-a3b --only coding --only math --only structured --only needle --needle-lengths 1024 4096 16384 --needle-depths 0.1 0.5 0.9 --no-thinking --json-out benchmarks/gate_quality_cyber.json",
+    "url": "http://127.0.0.1:8088",
+    "prompt_set": "benchmarks/quality/prompts.json",
+    "prompt_set_sha256": "ca438878ff554754401837621c4b50bb6bad830caec3841a92505c0b8d77232f",
+    "tokenizer_source": "approximation: len(text)//4 (server /tokenize unavailable)",
+    "generation": {
+      "temperature": 0,
+      "seed": 0,
+      "thinking": false,
+      "max_tokens_override": null
+    }
+  },
+  "cases": [
+    {
+      "id": "coding/merge_sorted",
+      "kind": "coding",
+      "scoring": "python_tests",
+      "prompt_sha256": "0873c63be61add0621ab4b74fd3320f66f0cae61ad018a666ffa25ddf1d6b2ec",
+      "prompt_tokens": null,
+      "seconds": 0.9121610689908266,
+      "usage": {
+        "prompt_tokens": 55,
+        "completion_tokens": 98,
+        "total_tokens": 153
+      },
+      "timings": {
+        "prefill_tokens_per_second": 136.6,
+        "decode_tokens_per_second": 191.7,
+        "spec_avg_accept": 7.0
+      },
+      "pass": true,
+      "score": 1.0,
+      "detail": {
+        "answer": "```python\ndef merge_sorted(a, b):\n    merged = []\n    i = j = 0\n    while i < len(a) and j < len(b):\n        if a[i] <= b[j]:\n            merged.append(a[i])\n            i += 1\n        else:\n            merged.append(b[j])\n            j += 1\n    merged.extend(a[i:])\n    merged.extend(b[j:])\n    return merged\n```",
+        "code": "def merge_sorted(a, b):\n    merged = []\n    i = j = 0\n    while i < len(a) and j < len(b):\n        if a[i] <= b[j]:\n            merged.append(a[i])\n            i += 1\n        else:\n            merged.append(b[j])\n            j += 1\n    merged.extend(a[i:])\n    merged.extend(b[j:])\n    return merged\n",
+        "stdout": "OK\n",
+        "stderr": "",
+        "returncode": 0
+      },
+      "finish_reason": "stop",
+      "completion_tokens": 98,
+      "tokens_per_second": 107.43716579400032,
+      "prefill_tps": null,
+      "decode_tps": null,
+      "accuracy_per_second": 1.0962976101428603
+    },
+    {
+      "id": "math/average_speed",
+      "kind": "math",
+      "scoring": "numeric",
+      "prompt_sha256": "458b62a76febc509aafe514111095d7ea8d1abdeee38f667bfcae89bb22fffea",
+      "prompt_tokens": null,
+      "seconds": 0.8900391589995706,
+      "usage": {
+        "prompt_tokens": 66,
+        "completion_tokens": 54,
+        "total_tokens": 120
+      },
+      "timings": {
+        "prefill_tokens_per_second": 112.8,
+        "decode_tokens_per_second": 175.4,
+        "spec_avg_accept": 6.875
+      },
+      "pass": false,
+      "score": 0.0,
+      "detail": {
+        "answer": "**42**\n\nTotal distance = 240 + 180 = 420 km\nTotal time = 3 + 2 = 5 hours\nAverage speed = 420 \u00f7 5 = **42**",
+        "expected": 84.0,
+        "numbers": [
+          "42",
+          "240",
+          "180",
+          "420",
+          "3",
+          "2",
+          "5",
+          "420",
+          "5",
+          "42"
+        ]
+      },
+      "finish_reason": "stop",
+      "completion_tokens": 54,
+      "tokens_per_second": 60.67148782610592,
+      "prefill_tps": null,
+      "decode_tps": null,
+      "accuracy_per_second": 0.0
+    },
+    {
+      "id": "structured/person",
+      "kind": "structured",
+      "scoring": "json_schema",
+      "prompt_sha256": "548bf6ae342ad45cb1776459c13c85682e058c292cf12721d8ae8f0b9a417d6f",
+      "prompt_tokens": null,
+      "seconds": 0.790861567002139,
+      "usage": {
+        "prompt_tokens": 78,
+        "completion_tokens": 26,
+        "total_tokens": 104
+      },
+      "timings": {
+        "prefill_tokens_per_second": 129.0,
+        "decode_tokens_per_second": 142.5,
+        "spec_avg_accept": 6.25
+      },
+      "pass": true,
+      "score": 1.0,
+      "detail": {
+        "answer": "{\"name\": \"Ada\", \"age\": 36, \"tags\": [\"energetic\"], \"active\": true}",
+        "value": {
+          "name": "Ada",
+          "age": 36,
+          "tags": [
+            "energetic"
+          ],
+          "active": true
+        },
+        "schema_errors": []
+      },
+      "finish_reason": "stop",
+      "completion_tokens": 26,
+      "tokens_per_second": 32.875538633842446,
+      "prefill_tps": null,
+      "decode_tps": null,
+      "accuracy_per_second": 1.264443793609325
+    },
+    {
+      "id": "needle/vault_code@1024/0.1",
+      "kind": "needle",
+      "scoring": "retrieval_hit",
+      "prompt_sha256": "296eeac482d4763387715bcb2b9318d08795eac44b4a12f80b501a31541cfd9d",
+      "prompt_tokens": 983,
+      "seconds": 1.2905872779956553,
+      "usage": {
+        "prompt_tokens": 747,
+        "completion_tokens": 12,
+        "total_tokens": 759
+      },
+      "timings": {
+        "prefill_tokens_per_second": 618.9,
+        "decode_tokens_per_second": 136.2,
+        "spec_avg_accept": 6.5
+      },
+      "pass": true,
+      "score": 1.0,
+      "detail": {
+        "answer": "ZQ7-4913-DELTA",
+        "needle": "ZQ7-4913-DELTA",
+        "depth": 0.1,
+        "length": 1024
+      },
+      "finish_reason": "stop",
+      "completion_tokens": 12,
+      "tokens_per_second": 9.298092585134253,
+      "prefill_tps": null,
+      "decode_tps": null,
+      "accuracy_per_second": 0.7748410487611876
+    },
+    {
+      "id": "needle/vault_code@1024/0.5",
+      "kind": "needle",
+      "scoring": "retrieval_hit",
+      "prompt_sha256": "ac99e3aab9bd701c9d72bb1351f7ee449b77fb83ef00d5a87fc3a41e9a4ab8ad",
+      "prompt_tokens": 983,
+      "seconds": 1.2800061549933162,
+      "usage": {
+        "prompt_tokens": 747,
+        "completion_tokens": 12,
+        "total_tokens": 759
+      },
+      "timings": {
+        "prefill_tokens_per_second": 630.2,
+        "decode_tokens_per_second": 140.5,
+        "spec_avg_accept": 6.5
+      },
+      "pass": true,
+      "score": 1.0,
+      "detail": {
+        "answer": "ZQ7-4913-DELTA",
+        "needle": "ZQ7-4913-DELTA",
+        "depth": 0.5,
+        "length": 1024
+      },
+      "finish_reason": "stop",
+      "completion_tokens": 12,
+      "tokens_per_second": 9.37495491969932,
+      "prefill_tps": null,
+      "decode_tps": null,
+      "accuracy_per_second": 0.7812462433082767
+    },
+    {
+      "id": "needle/vault_code@1024/0.9",
+      "kind": "needle",
+      "scoring": "retrieval_hit",
+      "prompt_sha256": "a4af86b28805542b88709c578f0c7ab36d8dab69d527dd8986fecb32e0808665",
+      "prompt_tokens": 983,
+      "seconds": 1.261529116993188,
+      "usage": {
+        "prompt_tokens": 747,
+        "completion_tokens": 12,
+        "total_tokens": 759
+      },
+      "timings": {
+        "prefill_tokens_per_second": 633.6,
+        "decode_tokens_per_second": 160.1,
+        "spec_avg_accept": 6.5
+      },
+      "pass": true,
+      "score": 1.0,
+      "detail": {
+        "answer": "ZQ7-4913-DELTA",
+        "needle": "ZQ7-4913-DELTA",
+        "depth": 0.9,
+        "length": 1024
+      },
+      "finish_reason": "stop",
+      "completion_tokens": 12,
+      "tokens_per_second": 9.512265581789816,
+      "prefill_tps": null,
+      "decode_tps": null,
+      "accuracy_per_second": 0.7926887984824847
+    },
+    {
+      "id": "needle/vault_code@4096/0.1",
+      "kind": "needle",
+      "scoring": "retrieval_hit",
+      "prompt_sha256": "8eaffa047334f53b4bdc463f79e73d752d2b0270f147a6d8c24dd9c6c49bec36",
+      "prompt_tokens": 4090,
+      "seconds": 3.7874413690005895,
+      "usage": {
+        "prompt_tokens": 2970,
+        "completion_tokens": 24,
+        "total_tokens": 2994
+      },
+      "timings": {
+        "prefill_tokens_per_second": 838.8,
+        "decode_tokens_per_second": 100.1,
+        "spec_avg_accept": 4.167
+      },
+      "pass": true,
+      "score": 1.0,
+      "detail": {
+        "answer": "The maintenance access code for vault 12 is **ZQ7-4913-DELTA**.",
+        "needle": "ZQ7-4913-DELTA",
+        "depth": 0.1,
+        "length": 4096
+      },
+      "finish_reason": "stop",
+      "completion_tokens": 24,
+      "tokens_per_second": 6.336731756809478,
+      "prefill_tps": null,
+      "decode_tps": null,
+      "accuracy_per_second": 0.26403048986706157
+    },
+    {
+      "id": "needle/vault_code@4096/0.5",
+      "kind": "needle",
+      "scoring": "retrieval_hit",
+      "prompt_sha256": "203d03a499008d6414e56a750507007bde8b695f95a9c6049585dec51af74917",
+      "prompt_tokens": 4090,
+      "seconds": 3.6347960849961964,
+      "usage": {
+        "prompt_tokens": 2970,
+        "completion_tokens": 12,
+        "total_tokens": 2982
+      },
+      "timings": {
+        "prefill_tokens_per_second": 838.1,
+        "decode_tokens_per_second": 145.6,
+        "spec_avg_accept": 6.5
+      },
+      "pass": true,
+      "score": 1.0,
+      "detail": {
+        "answer": "ZQ7-4913-DELTA",
+        "needle": "ZQ7-4913-DELTA",
+        "depth": 0.5,
+        "length": 4096
+      },
+      "finish_reason": "stop",
+      "completion_tokens": 12,
+      "tokens_per_second": 3.3014231663597045,
+      "prefill_tps": null,
+      "decode_tps": null,
+      "accuracy_per_second": 0.27511859719664206
+    },
+    {
+      "id": "needle/vault_code@4096/0.9",
+      "kind": "needle",
+      "scoring": "retrieval_hit",
+      "prompt_sha256": "8a03da83ed84a5f069b0b1946db9522bbc3e37431b60744ec5597a4fd9fb9f58",
+      "prompt_tokens": 4090,
+      "seconds": 4.025252281993744,
+      "usage": {
+        "prompt_tokens": 2970,
+        "completion_tokens": 36,
+        "total_tokens": 3006
+      },
+      "timings": {
+        "prefill_tokens_per_second": 839.1,
+        "decode_tokens_per_second": 74.3,
+        "spec_avg_accept": 2.917
+      },
+      "pass": true,
+      "score": 1.0,
+      "detail": {
+        "answer": "The notes only mention one maintenance access code \u2014 for **vault 12** \u2014 and it is:\n\n**ZQ7-4913-DELTA**",
+        "needle": "ZQ7-4913-DELTA",
+        "depth": 0.9,
+        "length": 4096
+      },
+      "finish_reason": "stop",
+      "completion_tokens": 36,
+      "tokens_per_second": 8.943538808993328,
+      "prefill_tps": null,
+      "decode_tps": null,
+      "accuracy_per_second": 0.24843163358314796
+    },
+    {
+      "id": "needle/vault_code@16384/0.1",
+      "kind": "needle",
+      "scoring": "retrieval_hit",
+      "prompt_sha256": "8db955a9d3b20db74b7fd2bd58af01b36c6c1cf4cdb4a340b91f4942ff4c6833",
+      "prompt_tokens": 16516,
+      "seconds": 14.316004906999297,
+      "usage": {
+        "prompt_tokens": 11862,
+        "completion_tokens": 12,
+        "total_tokens": 11874
+      },
+      "timings": {
+        "prefill_tokens_per_second": 841.5,
+        "decode_tokens_per_second": 56.4,
+        "spec_avg_accept": 2.6
+      },
+      "pass": true,
+      "score": 1.0,
+      "detail": {
+        "answer": "ZQ7-4913-DELTA",
+        "needle": "ZQ7-4913-DELTA",
+        "depth": 0.1,
+        "length": 16384
+      },
+      "finish_reason": "stop",
+      "completion_tokens": 12,
+      "tokens_per_second": 0.8382226799973386,
+      "prefill_tps": null,
+      "decode_tps": null,
+      "accuracy_per_second": 0.06985188999977822
+    },
+    {
+      "id": "needle/vault_code@16384/0.5",
+      "kind": "needle",
+      "scoring": "retrieval_hit",
+      "prompt_sha256": "8ca711c60284ab2041f41a2965c2b5b66bfcc85c496562681d3ef3ce124fce59",
+      "prompt_tokens": 16516,
+      "seconds": 14.301408754006843,
+      "usage": {
+        "prompt_tokens": 11862,
+        "completion_tokens": 12,
+        "total_tokens": 11874
+      },
+      "timings": {
+        "prefill_tokens_per_second": 841.0,
+        "decode_tokens_per_second": 66.0,
+        "spec_avg_accept": 2.6
+      },
+      "pass": true,
+      "score": 1.0,
+      "detail": {
+        "answer": "ZQ7-4913-DELTA",
+        "needle": "ZQ7-4913-DELTA",
+        "depth": 0.5,
+        "length": 16384
+      },
+      "finish_reason": "stop",
+      "completion_tokens": 12,
+      "tokens_per_second": 0.8390781779898393,
+      "prefill_tps": null,
+      "decode_tps": null,
+      "accuracy_per_second": 0.06992318149915328
+    },
+    {
+      "id": "needle/vault_code@16384/0.9",
+      "kind": "needle",
+      "scoring": "retrieval_hit",
+      "prompt_sha256": "117a5a4f412e687629b098638a027ce82e639b2e80b8e8c2605567d2e1dcf96f",
+      "prompt_tokens": 16516,
+      "seconds": 14.199931727998774,
+      "usage": {
+        "prompt_tokens": 11862,
+        "completion_tokens": 12,
+        "total_tokens": 11874
+      },
+      "timings": {
+        "prefill_tokens_per_second": 841.0,
+        "decode_tokens_per_second": 168.1,
+        "spec_avg_accept": 6.5
+      },
+      "pass": true,
+      "score": 1.0,
+      "detail": {
+        "answer": "ZQ7-4913-DELTA",
+        "needle": "ZQ7-4913-DELTA",
+        "depth": 0.9,
+        "length": 16384
+      },
+      "finish_reason": "stop",
+      "completion_tokens": 12,
+      "tokens_per_second": 0.8450744855581912,
+      "prefill_tps": null,
+      "decode_tps": null,
+      "accuracy_per_second": 0.07042287379651593
+    }
+  ],
+  "summary": {
+    "cases": 12,
+    "scored": 12,
+    "passed": 11,
+    "accuracy": 0.9166666666666666,
+    "seconds": 60.69001946997014,
+    "completion_tokens": 322,
+    "tokens_per_second": 5.30564997032713,
+    "accuracy_per_second": 0.18124891202980878,
+    "perplexity": null,
+    "by_kind": {
+      "coding": {
+        "cases": 1,
+        "scored": 1,
+        "passed": 1,
+        "seconds": 0.9121610689908266,
+        "completion_tokens": 98,
+        "accuracy": 1.0,
+        "accuracy_per_second": 1.0962976101428603,
+        "tokens_per_second": 107.43716579400032
+      },
+      "math": {
+        "cases": 1,
+        "scored": 1,
+        "passed": 0,
+        "seconds": 0.8900391589995706,
+        "completion_tokens": 54,
+        "accuracy": 0.0,
+        "accuracy_per_second": 0.0,
+        "tokens_per_second": 60.67148782610592
+      },
+      "structured": {
+        "cases": 1,
+        "scored": 1,
+        "passed": 1,
+        "seconds": 0.790861567002139,
+        "completion_tokens": 26,
+        "accuracy": 1.0,
+        "accuracy_per_second": 1.264443793609325,
+        "tokens_per_second": 32.875538633842446
+      },
+      "needle": {
+        "cases": 9,
+        "scored": 9,
+        "passed": 9,
+        "seconds": 58.0969576749776,
+        "completion_tokens": 144,
+        "accuracy": 1.0,
+        "accuracy_per_second": 0.1549134474536574,
+        "tokens_per_second": 2.4786151592585184
+      }
+    }
+  }
+}

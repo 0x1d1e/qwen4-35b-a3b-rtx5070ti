@@ -1,0 +1,487 @@
+{
+  "schema": "qwen4.quality.result",
+  "schema_version": 1,
+  "generated_at_utc": "2026-12-11T05:23:42Z",
+  "provenance": {
+    "command_line": "scripts/quality_check.py --url http://127.0.0.1:8088 --model zako-qwen4-35b-a3b --only coding --only math --only structured --only needle --needle-lengths 1024 4096 16384 --needle-depths 0.1 0.5 0.9 --no-thinking --json-out benchmarks/gate_quality_lamq.json",
+    "url": "http://127.0.0.1:8088",
+    "prompt_set": "benchmarks/quality/prompts.json",
+    "prompt_set_sha256": "ca438878ff554754401837621c4b50bb6bad830caec3841a92505c0b8d77232f",
+    "tokenizer_source": "server /tokenize",
+    "generation": {
+      "temperature": 0,
+      "seed": 0,
+      "thinking": false,
+      "max_tokens_override": null
+    }
+  },
+  "cases": [
+    {
+      "id": "coding/merge_sorted",
+      "kind": "coding",
+      "scoring": "python_tests",
+      "prompt_sha256": "0873c63be61add0621ab4b74fd3320f66f0cae61ad018a666ffa25ddf1d6b2ec",
+      "prompt_tokens": null,
+      "seconds": 5.304851305001648,
+      "usage": {
+        "prompt_tokens": 44,
+        "completion_tokens": 111,
+        "total_tokens": 155
+      },
+      "timings": {
+        "decode_tps": 73.58,
+        "prefill_tps": 69.83,
+        "predicted_per_second": 73.58,
+        "prompt_per_second": 69.83
+      },
+      "pass": true,
+      "score": 1.0,
+      "detail": {
+        "answer": "```python\ndef merge_sorted(a, b):\n    \"\"\"Merge two ascending integer lists into one ascending list.\"\"\"\n    result = []\n    i = j = 0\n    while i < len(a) and j < len(b):\n        if a[i] <= b[j]:\n            result.append(a[i])\n            i += 1\n        else:\n            result.append(b[j])\n            j += 1\n    result.extend(a[i:])\n    result.extend(b[j:])\n    return result\n```",
+        "code": "def merge_sorted(a, b):\n    \"\"\"Merge two ascending integer lists into one ascending list.\"\"\"\n    result = []\n    i = j = 0\n    while i < len(a) and j < len(b):\n        if a[i] <= b[j]:\n            result.append(a[i])\n            i += 1\n        else:\n            result.append(b[j])\n            j += 1\n    result.extend(a[i:])\n    result.extend(b[j:])\n    return result\n",
+        "stdout": "OK\n",
+        "stderr": "",
+        "returncode": 0
+      },
+      "finish_reason": "stop",
+      "completion_tokens": 111,
+      "tokens_per_second": 20.924243417594816,
+      "prefill_tps": 69.83,
+      "decode_tps": 73.58,
+      "accuracy_per_second": 0.18850669745580914
+    },
+    {
+      "id": "math/average_speed",
+      "kind": "math",
+      "scoring": "numeric",
+      "prompt_sha256": "458b62a76febc509aafe514111095d7ea8d1abdeee38f667bfcae89bb22fffea",
+      "prompt_tokens": null,
+      "seconds": 1.0761473160091555,
+      "usage": {
+        "prompt_tokens": 55,
+        "completion_tokens": 54,
+        "total_tokens": 109
+      },
+      "timings": {
+        "decode_tps": 71.25,
+        "prefill_tps": 166.37,
+        "predicted_per_second": 71.25,
+        "prompt_per_second": 166.37
+      },
+      "pass": false,
+      "score": 0.0,
+      "detail": {
+        "answer": "**42**\n\n(Total distance = 240 + 180 = 420 km; total time = 3 + 2 = 5 hours; 420 \u00f7 5 = 42 km/h)",
+        "expected": 84.0,
+        "numbers": [
+          "42",
+          "240",
+          "180",
+          "420",
+          "3",
+          "2",
+          "5",
+          "420",
+          "5",
+          "42"
+        ]
+      },
+      "finish_reason": "stop",
+      "completion_tokens": 54,
+      "tokens_per_second": 50.179003558970535,
+      "prefill_tps": 166.37,
+      "decode_tps": 71.25,
+      "accuracy_per_second": 0.0
+    },
+    {
+      "id": "structured/person",
+      "kind": "structured",
+      "scoring": "json_schema",
+      "prompt_sha256": "548bf6ae342ad45cb1776459c13c85682e058c292cf12721d8ae8f0b9a417d6f",
+      "prompt_tokens": null,
+      "seconds": 0.7587293429969577,
+      "usage": {
+        "prompt_tokens": 67,
+        "completion_tokens": 29,
+        "total_tokens": 96
+      },
+      "timings": {
+        "decode_tps": 73.85,
+        "prefill_tps": 177.24,
+        "predicted_per_second": 73.85,
+        "prompt_per_second": 177.24
+      },
+      "pass": true,
+      "score": 1.0,
+      "detail": {
+        "answer": "{\"name\": \"Ada\", \"age\": 36, \"tags\": [\"active\", \"energetic\"], \"active\": true}",
+        "value": {
+          "name": "Ada",
+          "age": 36,
+          "tags": [
+            "active",
+            "energetic"
+          ],
+          "active": true
+        },
+        "schema_errors": []
+      },
+      "finish_reason": "stop",
+      "completion_tokens": 29,
+      "tokens_per_second": 38.22179841556,
+      "prefill_tps": 177.24,
+      "decode_tps": 73.85,
+      "accuracy_per_second": 1.3179930488124139
+    },
+    {
+      "id": "needle/vault_code@1024/0.1",
+      "kind": "needle",
+      "scoring": "retrieval_hit",
+      "prompt_sha256": "4d4eb44856b0c0da93a0a3f3ac497998e613e1d10d585ceb9ef92c16914d5a71",
+      "prompt_tokens": 997,
+      "seconds": 2.424223808993702,
+      "usage": {
+        "prompt_tokens": 1009,
+        "completion_tokens": 12,
+        "total_tokens": 1021
+      },
+      "timings": {
+        "decode_tps": 77.23,
+        "prefill_tps": 442.71,
+        "predicted_per_second": 77.23,
+        "prompt_per_second": 442.71
+      },
+      "pass": true,
+      "score": 1.0,
+      "detail": {
+        "answer": "ZQ7-4913-DELTA",
+        "needle": "ZQ7-4913-DELTA",
+        "depth": 0.1,
+        "length": 1024
+      },
+      "finish_reason": "stop",
+      "completion_tokens": 12,
+      "tokens_per_second": 4.950038010302858,
+      "prefill_tps": 442.71,
+      "decode_tps": 77.23,
+      "accuracy_per_second": 0.4125031675252382
+    },
+    {
+      "id": "needle/vault_code@1024/0.5",
+      "kind": "needle",
+      "scoring": "retrieval_hit",
+      "prompt_sha256": "88a5becc700fdc8831503f62a54f462893d6e661ad91b2c9188db4a6daff8f17",
+      "prompt_tokens": 997,
+      "seconds": 2.4438989560003392,
+      "usage": {
+        "prompt_tokens": 1009,
+        "completion_tokens": 12,
+        "total_tokens": 1021
+      },
+      "timings": {
+        "decode_tps": 83.92,
+        "prefill_tps": 436.86,
+        "predicted_per_second": 83.92,
+        "prompt_per_second": 436.86
+      },
+      "pass": true,
+      "score": 1.0,
+      "detail": {
+        "answer": "ZQ7-4913-DELTA",
+        "needle": "ZQ7-4913-DELTA",
+        "depth": 0.5,
+        "length": 1024
+      },
+      "finish_reason": "stop",
+      "completion_tokens": 12,
+      "tokens_per_second": 4.910186638664915,
+      "prefill_tps": 436.86,
+      "decode_tps": 83.92,
+      "accuracy_per_second": 0.40918221988874287
+    },
+    {
+      "id": "needle/vault_code@1024/0.9",
+      "kind": "needle",
+      "scoring": "retrieval_hit",
+      "prompt_sha256": "99e9c0afd5653f259c37d98418bb962009b6e7aa1603cb53ffd2fa62d46834da",
+      "prompt_tokens": 997,
+      "seconds": 2.3178493839950534,
+      "usage": {
+        "prompt_tokens": 1009,
+        "completion_tokens": 12,
+        "total_tokens": 1021
+      },
+      "timings": {
+        "decode_tps": 83.97,
+        "prefill_tps": 462.09,
+        "predicted_per_second": 83.97,
+        "prompt_per_second": 462.09
+      },
+      "pass": true,
+      "score": 1.0,
+      "detail": {
+        "answer": "ZQ7-4913-DELTA",
+        "needle": "ZQ7-4913-DELTA",
+        "depth": 0.9,
+        "length": 1024
+      },
+      "finish_reason": "stop",
+      "completion_tokens": 12,
+      "tokens_per_second": 5.177213016022964,
+      "prefill_tps": 462.09,
+      "decode_tps": 83.97,
+      "accuracy_per_second": 0.4314344180019137
+    },
+    {
+      "id": "needle/vault_code@4096/0.1",
+      "kind": "needle",
+      "scoring": "retrieval_hit",
+      "prompt_sha256": "753bc1139f164f8533b91a60ee4e8d0c52ebd7d6792edb1b0361c6b4bd45d2c1",
+      "prompt_tokens": 3961,
+      "seconds": 11.090411768003833,
+      "usage": {
+        "prompt_tokens": 3973,
+        "completion_tokens": 12,
+        "total_tokens": 3985
+      },
+      "timings": {
+        "decode_tps": 75.34,
+        "prefill_tps": 363.21,
+        "predicted_per_second": 75.34,
+        "prompt_per_second": 363.21
+      },
+      "pass": true,
+      "score": 1.0,
+      "detail": {
+        "answer": "ZQ7-4913-DELTA",
+        "needle": "ZQ7-4913-DELTA",
+        "depth": 0.1,
+        "length": 4096
+      },
+      "finish_reason": "stop",
+      "completion_tokens": 12,
+      "tokens_per_second": 1.08201573133834,
+      "prefill_tps": 363.21,
+      "decode_tps": 75.34,
+      "accuracy_per_second": 0.09016797761152834
+    },
+    {
+      "id": "needle/vault_code@4096/0.5",
+      "kind": "needle",
+      "scoring": "retrieval_hit",
+      "prompt_sha256": "4a9a0c3db66a4473996a8c79244901c478e2865ca80de6c0cdd541fe7cc1ac39",
+      "prompt_tokens": 3961,
+      "seconds": 11.03116385701287,
+      "usage": {
+        "prompt_tokens": 3973,
+        "completion_tokens": 12,
+        "total_tokens": 3985
+      },
+      "timings": {
+        "decode_tps": 75.66,
+        "prefill_tps": 365.17,
+        "predicted_per_second": 75.66,
+        "prompt_per_second": 365.17
+      },
+      "pass": true,
+      "score": 1.0,
+      "detail": {
+        "answer": "ZQ7-4913-DELTA",
+        "needle": "ZQ7-4913-DELTA",
+        "depth": 0.5,
+        "length": 4096
+      },
+      "finish_reason": "stop",
+      "completion_tokens": 12,
+      "tokens_per_second": 1.087827191722042,
+      "prefill_tps": 365.17,
+      "decode_tps": 75.66,
+      "accuracy_per_second": 0.09065226597683683
+    },
+    {
+      "id": "needle/vault_code@4096/0.9",
+      "kind": "needle",
+      "scoring": "retrieval_hit",
+      "prompt_sha256": "c2bf92a93c4ca436e673591162faefaf54161ee8f7b31621bed9457891a1140e",
+      "prompt_tokens": 3961,
+      "seconds": 11.045206056005554,
+      "usage": {
+        "prompt_tokens": 3973,
+        "completion_tokens": 12,
+        "total_tokens": 3985
+      },
+      "timings": {
+        "decode_tps": 75.27,
+        "prefill_tps": 364.73,
+        "predicted_per_second": 75.27,
+        "prompt_per_second": 364.73
+      },
+      "pass": true,
+      "score": 1.0,
+      "detail": {
+        "answer": "ZQ7-4913-DELTA",
+        "needle": "ZQ7-4913-DELTA",
+        "depth": 0.9,
+        "length": 4096
+      },
+      "finish_reason": "stop",
+      "completion_tokens": 12,
+      "tokens_per_second": 1.0864441948075112,
+      "prefill_tps": 364.73,
+      "decode_tps": 75.27,
+      "accuracy_per_second": 0.09053701623395927
+    },
+    {
+      "id": "needle/vault_code@16384/0.1",
+      "kind": "needle",
+      "scoring": "retrieval_hit",
+      "prompt_sha256": "3ff18373d013984dccc440c2938febe018ab34869ea8d65bda93ab36ad801091",
+      "prompt_tokens": 15973,
+      "seconds": 47.588190847003716,
+      "usage": {
+        "prompt_tokens": 15985,
+        "completion_tokens": 12,
+        "total_tokens": 15997
+      },
+      "timings": {
+        "decode_tps": 71.81,
+        "prefill_tps": 337.12,
+        "predicted_per_second": 71.81,
+        "prompt_per_second": 337.12
+      },
+      "pass": true,
+      "score": 1.0,
+      "detail": {
+        "answer": "ZQ7-4913-DELTA",
+        "needle": "ZQ7-4913-DELTA",
+        "depth": 0.1,
+        "length": 16384
+      },
+      "finish_reason": "stop",
+      "completion_tokens": 12,
+      "tokens_per_second": 0.2521633999195318,
+      "prefill_tps": 337.12,
+      "decode_tps": 71.81,
+      "accuracy_per_second": 0.02101361665996098
+    },
+    {
+      "id": "needle/vault_code@16384/0.5",
+      "kind": "needle",
+      "scoring": "retrieval_hit",
+      "prompt_sha256": "cff97fef6132d79f08ed20bf7bfd88f0de99856fb2efd02f6cb64c95aad4b022",
+      "prompt_tokens": 15973,
+      "seconds": 47.22221089400409,
+      "usage": {
+        "prompt_tokens": 15985,
+        "completion_tokens": 12,
+        "total_tokens": 15997
+      },
+      "timings": {
+        "decode_tps": 70.89,
+        "prefill_tps": 339.76,
+        "predicted_per_second": 70.89,
+        "prompt_per_second": 339.76
+      },
+      "pass": true,
+      "score": 1.0,
+      "detail": {
+        "answer": "ZQ7-4913-DELTA",
+        "needle": "ZQ7-4913-DELTA",
+        "depth": 0.5,
+        "length": 16384
+      },
+      "finish_reason": "stop",
+      "completion_tokens": 12,
+      "tokens_per_second": 0.2541177080195469,
+      "prefill_tps": 339.76,
+      "decode_tps": 70.89,
+      "accuracy_per_second": 0.02117647566829558
+    },
+    {
+      "id": "needle/vault_code@16384/0.9",
+      "kind": "needle",
+      "scoring": "retrieval_hit",
+      "prompt_sha256": "0c6d6bbfe844be6017aef5285770670d9a3feda7b20d3954f5a8edf3e97a7f37",
+      "prompt_tokens": 15973,
+      "seconds": 47.274014897993766,
+      "usage": {
+        "prompt_tokens": 15985,
+        "completion_tokens": 12,
+        "total_tokens": 15997
+      },
+      "timings": {
+        "decode_tps": 68.81,
+        "prefill_tps": 339.42,
+        "predicted_per_second": 68.81,
+        "prompt_per_second": 339.42
+      },
+      "pass": true,
+      "score": 1.0,
+      "detail": {
+        "answer": "ZQ7-4913-DELTA",
+        "needle": "ZQ7-4913-DELTA",
+        "depth": 0.9,
+        "length": 16384
+      },
+      "finish_reason": "stop",
+      "completion_tokens": 12,
+      "tokens_per_second": 0.253839239715374,
+      "prefill_tps": 339.42,
+      "decode_tps": 68.81,
+      "accuracy_per_second": 0.021153269976281166
+    }
+  ],
+  "summary": {
+    "cases": 12,
+    "scored": 12,
+    "passed": 11,
+    "accuracy": 0.9166666666666666,
+    "seconds": 189.5768984330207,
+    "completion_tokens": 302,
+    "tokens_per_second": 1.5930211038171376,
+    "accuracy_per_second": 0.05802394749002819,
+    "perplexity": null,
+    "by_kind": {
+      "coding": {
+        "cases": 1,
+        "scored": 1,
+        "passed": 1,
+        "seconds": 5.304851305001648,
+        "completion_tokens": 111,
+        "accuracy": 1.0,
+        "accuracy_per_second": 0.18850669745580914,
+        "tokens_per_second": 20.924243417594816
+      },
+      "math": {
+        "cases": 1,
+        "scored": 1,
+        "passed": 0,
+        "seconds": 1.0761473160091555,
+        "completion_tokens": 54,
+        "accuracy": 0.0,
+        "accuracy_per_second": 0.0,
+        "tokens_per_second": 50.179003558970535
+      },
+      "structured": {
+        "cases": 1,
+        "scored": 1,
+        "passed": 1,
+        "seconds": 0.7587293429969577,
+        "completion_tokens": 29,
+        "accuracy": 1.0,
+        "accuracy_per_second": 1.3179930488124139,
+        "tokens_per_second": 38.22179841556
+      },
+      "needle": {
+        "cases": 9,
+        "scored": 9,
+        "passed": 9,
+        "seconds": 182.43717046901293,
+        "completion_tokens": 108,
+        "accuracy": 1.0,
+        "accuracy_per_second": 0.04933205210792642,
+        "tokens_per_second": 0.591984625295117
+      }
+    }
+  }
+}

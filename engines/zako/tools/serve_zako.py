@@ -77,8 +77,14 @@ class ZakoLAMQDaemon:
 
     def generate(self, req_body: dict, default_max_tokens: int = 16384):
         messages = req_body.get("messages", [])
-        effort = str(req_body.get("reasoning_effort", "high")).lower()
-        enable_thinking = req_body.get("enable_thinking", effort not in ("off", "none", "disabled"))
+        ctk = req_body.get("chat_template_kwargs") or {}
+        effort = str(req_body.get("reasoning_effort", ctk.get("reasoning_effort", "high"))).lower()
+        if "enable_thinking" in req_body:
+            enable_thinking = bool(req_body["enable_thinking"])
+        elif "enable_thinking" in ctk:
+            enable_thinking = bool(ctk["enable_thinking"])
+        else:
+            enable_thinking = effort not in ("off", "none", "disabled")
         parts = []
         for m in messages:
             parts.append(f"<|im_start|>{m.get('role', 'user')}\n{m.get('content', '')}<|im_end|>\n")
@@ -102,17 +108,24 @@ class ZakoLAMQDaemon:
             if t in self.eos_ids:
                 break
             toks.append(t)
-        raw = self.tok.decode(toks, skip_special_tokens=True)
-        reasoning, content = None, raw
-        if enable_thinking and "</think>" in raw:
-            reasoning, content = raw.split("</think>", 1)
-            reasoning = reasoning.strip()
-            content = content.lstrip("\n")
+        # Token 248069 is </think> (special token in Qwen4 tokenizer.json)
+        reasoning, content = None, ""
+        if enable_thinking and 248069 in toks:
+            idx = toks.index(248069)
+            reasoning = self.tok.decode(toks[:idx], skip_special_tokens=True).strip()
+            content = self.tok.decode(toks[idx + 1:], skip_special_tokens=True).lstrip("\n")
+        else:
+            raw = self.tok.decode(toks, skip_special_tokens=True)
+            content = raw
+            if enable_thinking and "</think>" in raw:
+                reasoning, content = raw.split("</think>", 1)
+                reasoning = reasoning.strip()
+                content = content.lstrip("\n")
         return content, reasoning, res, sp
 
 
 def main():
-    ap = argparse.ArgumentParser(description="zako Unified OpenAI Server (LAMQ 262K + Cyber 131K)")
+    ap = argparse.ArgumentParser(description="zako Unified OpenAI Server (LAMQ 262K + Cyber 131K)", allow_abbrev=False)
     ap.add_argument("--binary", "--engine", dest="binary", default="./engines/zako/zako")
     ap.add_argument("--model", required=True, help="Path to LAMQ model dir or Cyber .q4iq file/dir")
     ap.add_argument("--host", default="127.0.0.1")
@@ -143,6 +156,7 @@ def main():
             "--host", args.host,
             "--port", str(args.port),
             "--sampling-preset", args.sampling_preset,
+            "--max-seq", str(args.max_seq),
         ] + extra
         os.execv(sys.executable, cmd)
 
@@ -166,6 +180,10 @@ def main():
         def do_POST(self):
             n = int(self.headers.get("Content-Length", "0"))
             req = json.loads(self.rfile.read(n).decode() or "{}")
+            if self.path == "/tokenize":
+                ids = client.tok.encode(req.get("content", ""), add_special_tokens=False).ids
+                self._json(200, {"tokens": ids})
+                return
             content, reasoning, meta, sp = client.generate(req, default_max_tokens=args.max_tokens)
             msg = {"role": "assistant", "content": content}
             if reasoning:
@@ -178,7 +196,7 @@ def main():
                 "choices": [{"index": 0, "message": msg, "finish_reason": "stop"}],
                 "usage": {"prompt_tokens": meta["prompt_len"], "completion_tokens": meta["gen_len"], "total_tokens": meta["prompt_len"] + meta["gen_len"]},
                 "sampling": sp,
-                "timings": {"decode_tps": meta["decode_tps"], "prefill_tps": meta["prefill_tps"]},
+                "timings": {"decode_tps": meta["decode_tps"], "prefill_tps": meta["prefill_tps"], "predicted_per_second": meta["decode_tps"], "prompt_per_second": meta["prefill_tps"]},
             })
 
     ThreadingHTTPServer((args.host, args.port), Handler).serve_forever()

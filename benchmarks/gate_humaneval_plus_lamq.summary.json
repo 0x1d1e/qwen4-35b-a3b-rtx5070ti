@@ -1,0 +1,9 @@
+{
+  "benchmark": "HumanEval+",
+  "total": 164,
+  "passed": 140,
+  "pass_at_1_pct": 85.37,
+  "thinking": false,
+  "temperature": null,
+  "max_tokens": 1024
+}
