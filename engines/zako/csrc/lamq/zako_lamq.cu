@@ -8,6 +8,8 @@
 #include <cmath>
 #include <chrono>
 #include <thread>
+#include <random>
+#include <unordered_set>
 #include <string>
 #include <vector>
 #include <map>
@@ -377,6 +379,7 @@ public:
     uint16_t* h_ple_emb_pin = nullptr;
     int* h_pos_pin = nullptr;
     int* h_out_tok_pin = nullptr;
+    float* h_logits_pin = nullptr;
 
     // CUDA Graph for T=1 decode
     cudaGraph_t decode_graph = nullptr;
@@ -687,6 +690,7 @@ public:
         CUDA_CHECK(cudaHostAlloc(&h_ple_emb_pin, H * 2, cudaHostAllocDefault));
         CUDA_CHECK(cudaHostAlloc(&h_pos_pin, 4, cudaHostAllocDefault));
         CUDA_CHECK(cudaHostAlloc(&h_out_tok_pin, 4, cudaHostAllocDefault));
+        CUDA_CHECK(cudaHostAlloc(&h_logits_pin, (size_t)VOCAB * sizeof(float), cudaHostAllocDefault));
 
         // 7. Pass 1: load ALL dense linears & steering for all 40 layers into VRAM first!
         int full_cnt = 0;
@@ -1597,7 +1601,117 @@ public:
                 (unsigned long long)(gu_v + dn_v), (unsigned long long)(gu_tot + dn_tot));
     }
 
-    int prefill(const std::vector<int64_t>& prompt_ids) {
+
+    struct SamplingParams {
+        float temperature = 0.0f;
+        float top_p = 0.95f;
+        int top_k = 20;
+        float min_p = 0.0f;
+        float presence_penalty = 0.0f;
+        float repetition_penalty = 1.0f;
+        uint64_t seed = 42;
+        bool stop_on_eos = false;
+    };
+
+    int sample_next_token(const SamplingParams& sp, const std::unordered_set<int>& seen_gen, std::mt19937_64& rng) {
+        bool need_sample = (sp.temperature > 1e-6f) || (sp.presence_penalty != 0.0f) || (std::fabs(sp.repetition_penalty - 1.0f) > 1e-6f);
+        if (!need_sample) {
+            CUDA_CHECK(cudaMemcpyAsync(h_out_tok_pin, d_out_tok, 4, cudaMemcpyDeviceToHost, stream));
+            CUDA_CHECK(cudaStreamSynchronize(stream));
+            return *h_out_tok_pin;
+        }
+        CUDA_CHECK(cudaMemcpyAsync(h_logits_pin, d_logits, (size_t)VOCAB * sizeof(float), cudaMemcpyDeviceToHost, stream));
+        CUDA_CHECK(cudaStreamSynchronize(stream));
+
+        float* logits = h_logits_pin;
+        if (sp.presence_penalty != 0.0f || std::fabs(sp.repetition_penalty - 1.0f) > 1e-6f) {
+            for (int tid : seen_gen) {
+                if (tid < 0 || tid >= VOCAB) continue;
+                float v = logits[tid];
+                if (std::fabs(sp.repetition_penalty - 1.0f) > 1e-6f) {
+                    v = (v > 0.0f) ? (v / sp.repetition_penalty) : (v * sp.repetition_penalty);
+                }
+                v -= sp.presence_penalty;
+                logits[tid] = v;
+            }
+        }
+
+        if (sp.temperature <= 1e-6f) {
+            int best_i = 0;
+            float best_v = logits[0];
+            for (int i = 1; i < VOCAB; ++i) {
+                if (logits[i] > best_v) { best_v = logits[i]; best_i = i; }
+            }
+            return best_i;
+        }
+
+        // Top-K selection (default top_k=20 is tiny -> O(V) partial scan is <0.15ms!)
+        int k = (sp.top_k > 0 && sp.top_k < VOCAB) ? sp.top_k : 256;
+        struct Cand { float v; int id; };
+        std::vector<Cand> cands;
+        cands.reserve(k + 1);
+        float kth = -1e30f;
+        for (int i = 0; i < VOCAB; ++i) {
+            float v = logits[i];
+            if ((int)cands.size() < k) {
+                cands.push_back({v, i});
+                if ((int)cands.size() == k) {
+                    std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b){ return a.v > b.v; });
+                    kth = cands.back().v;
+                }
+            } else if (v > kth) {
+                cands.back() = {v, i};
+                int j = k - 1;
+                while (j > 0 && cands[j].v > cands[j - 1].v) {
+                    std::swap(cands[j], cands[j - 1]);
+                    --j;
+                }
+                kth = cands.back().v;
+            }
+        }
+        std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b){ return a.v > b.v; });
+
+        float inv_t = 1.0f / sp.temperature;
+        float max_v = cands[0].v;
+        std::vector<double> probs(cands.size());
+        double sum_p = 0.0;
+        for (size_t i = 0; i < cands.size(); ++i) {
+            probs[i] = std::exp((double)(cands[i].v - max_v) * inv_t);
+            sum_p += probs[i];
+        }
+        for (double& x : probs) x /= sum_p;
+
+        // Min-P filter
+        size_t keep = cands.size();
+        if (sp.min_p > 0.0f) {
+            double thresh = (double)sp.min_p * probs[0];
+            keep = 1;
+            while (keep < cands.size() && probs[keep] >= thresh) ++keep;
+        }
+        // Top-P nucleus filter
+        if (sp.top_p > 0.0f && sp.top_p < 1.0f) {
+            double cum = 0.0;
+            size_t np = 0;
+            for (; np < keep; ++np) {
+                cum += probs[np];
+                if (cum >= (double)sp.top_p) { ++np; break; }
+            }
+            keep = std::max<size_t>(1, np);
+        }
+
+        double total = 0.0;
+        for (size_t i = 0; i < keep; ++i) total += probs[i];
+        std::uniform_real_distribution<double> dist(0.0, total);
+        double r = dist(rng);
+        double acc = 0.0;
+        for (size_t i = 0; i < keep; ++i) {
+            acc += probs[i];
+            if (r <= acc) return cands[i].id;
+        }
+        return cands[keep - 1].id;
+    }
+
+    int prefill(const std::vector<int64_t>& prompt_ids, const SamplingParams& sp, const std::unordered_set<int>& seen_gen, std::mt19937_64& rng) {
         cache.reset();
         ple_cpu.reset_ctx();
         CUDA_CHECK(cudaMemsetAsync(d_exp_counts, 0, 40 * 256 * 4, stream));
@@ -1635,9 +1749,7 @@ public:
             cache.seen_tokens += chunk;
         }
         if (total >= 256) fprintf(stderr, "[PREFILL %d] cpu_emb_ple=%.3fs gpu_body=%.3fs (gpu_tps=%.1f)\n", total, pf_cpu_s, pf_gpu_s, (double)total / std::max(1e-6, pf_gpu_s));
-        CUDA_CHECK(cudaMemcpyAsync(h_out_tok_pin, d_out_tok, 4, cudaMemcpyDeviceToHost, stream));
-        CUDA_CHECK(cudaStreamSynchronize(stream));
-        return *h_out_tok_pin;
+        return sample_next_token(sp, seen_gen, rng);
     }
 
     void capture_decode_graph() {
@@ -1654,7 +1766,7 @@ public:
     double acc_emb_s = 0.0, acc_ple_s = 0.0, acc_gpu_s = 0.0;
     int acc_steps = 0;
 
-    int decode_step(int64_t tok_id, bool use_graph = true) {
+    int decode_step(int64_t tok_id, const SamplingParams& sp, const std::unordered_set<int>& seen_gen, std::mt19937_64& rng, bool use_graph = true) {
         auto t0 = std::chrono::steady_clock::now();
         embed_cpu.lookup_bf16(&tok_id, 1, h_x_emb_pin);
         auto t1 = std::chrono::steady_clock::now();
@@ -1673,15 +1785,14 @@ public:
             run_body(1, 0, d_pos_t1, true);
         }
 
-        CUDA_CHECK(cudaMemcpyAsync(h_out_tok_pin, d_out_tok, 4, cudaMemcpyDeviceToHost, stream));
-        CUDA_CHECK(cudaStreamSynchronize(stream));
+        int out_tok = sample_next_token(sp, seen_gen, rng);
         auto t3 = std::chrono::steady_clock::now();
         acc_emb_s += std::chrono::duration<double>(t1 - t0).count();
         acc_ple_s += std::chrono::duration<double>(t2 - t1).count();
         acc_gpu_s += std::chrono::duration<double>(t3 - t2).count();
         acc_steps++;
         cache.seen_tokens += 1;
-        return *h_out_tok_pin;
+        return out_tok;
     }
 };
 
@@ -1699,6 +1810,7 @@ int main(int argc, char** argv) {
     bool daemon_mode = false;
     bool debug_norms = false;
     bool do_profile = false;
+    BlackwellLAMQEngine::SamplingParams default_sp;
 
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
@@ -1708,62 +1820,80 @@ int main(int argc, char** argv) {
         else if (a == "--max-seq" && i + 1 < argc) max_seq = std::stoi(argv[++i]);
         else if (a == "--vram-target-mib" && i + 1 < argc) vram_target_mib = std::stod(argv[++i]);
         else if (a == "--pace-ms" && i + 1 < argc) pace_ms = std::stod(argv[++i]);
+        else if (a == "--temperature" && i + 1 < argc) default_sp.temperature = std::stof(argv[++i]);
+        else if (a == "--top-p" && i + 1 < argc) default_sp.top_p = std::stof(argv[++i]);
+        else if (a == "--top-k" && i + 1 < argc) default_sp.top_k = std::stoi(argv[++i]);
+        else if (a == "--min-p" && i + 1 < argc) default_sp.min_p = std::stof(argv[++i]);
+        else if (a == "--presence-penalty" && i + 1 < argc) default_sp.presence_penalty = std::stof(argv[++i]);
+        else if (a == "--repetition-penalty" && i + 1 < argc) default_sp.repetition_penalty = std::stof(argv[++i]);
+        else if (a == "--seed" && i + 1 < argc) default_sp.seed = std::stoull(argv[++i]);
+        else if (a == "--stop-on-eos") default_sp.stop_on_eos = true;
+        else if (a == "--ignore-eos") default_sp.stop_on_eos = false;
         else if (a == "--no-graph") use_graph = false;
-        else if (a == "--daemon") daemon_mode = true;
+        else if (a == "--daemon") { daemon_mode = true; default_sp.stop_on_eos = true; }
         else if (a == "--debug-norms") debug_norms = true;
         else if (a == "--profile") do_profile = true;
     }
+
+    auto is_eos = [](int t) { return t == 248046 || t == 248044 || t == 151645 || t == 151643; };
 
     BlackwellLAMQEngine eng;
     eng.debug_norms = debug_norms;
     eng.load(model_dir, max_seq, vram_target_mib);
 
-    auto run_one = [&](const std::vector<int64_t>& pids, int n_gen, double p_ms) {
+    auto run_one = [&](const std::vector<int64_t>& pids, int n_gen, double p_ms, const BlackwellLAMQEngine::SamplingParams& sp) {
+        std::mt19937_64 rng(sp.seed);
+        std::unordered_set<int> seen_gen;
         auto tp0 = std::chrono::steady_clock::now();
-        int tok = eng.prefill(pids);
+        int tok = eng.prefill(pids, sp, seen_gen, rng);
         eng.adapt_hot_experts(16);
         auto tp1 = std::chrono::steady_clock::now();
         double prefill_s = std::chrono::duration<double>(tp1 - tp0).count();
 
         std::vector<int> out;
         out.push_back(tok);
+        seen_gen.insert(tok);
 
         if (do_profile) eng.profile_t1();
         if (use_graph && !eng.graph_ready) eng.capture_decode_graph();
         double adapt_s = 0.0;
         auto td0 = std::chrono::steady_clock::now();
         auto tb0 = std::chrono::steady_clock::now();
-        for (int s = 1; s < n_gen; ++s) {
-            tok = eng.decode_step(tok, use_graph);
-            out.push_back(tok);
-            if (s % 32 == 0) {
-                auto tb1 = std::chrono::steady_clock::now();
-                double ms = std::chrono::duration<double>(tb1 - tb0).count() * 1000.0 / 32.0;
-                fprintf(stderr, "[BUCKET s=%3d] %.2f ms/tok (%.2f tok/s)\n", s, ms, 1000.0 / ms);
-                tb0 = tb1;
-            }
-            if (s == 16 || s == 48) {
-                auto ta0 = std::chrono::steady_clock::now();
-                int sw = eng.adapt_hot_experts(16);
-                auto ta1 = std::chrono::steady_clock::now();
-                adapt_s += std::chrono::duration<double>(ta1 - ta0).count();
-                fprintf(stderr, "[ADAPT s=%d] swapped=%d in %.1f ms\n", s, sw, std::chrono::duration<double>(ta1 - ta0).count() * 1000.0);
-            }
-            if (p_ms > 0.0) {
-                std::this_thread::sleep_for(std::chrono::microseconds((int)(p_ms * 1000.0)));
+        int actual_steps = 0;
+        if (!(sp.stop_on_eos && is_eos(tok))) {
+            for (int s = 1; s < n_gen; ++s) {
+                tok = eng.decode_step(tok, sp, seen_gen, rng, use_graph);
+                out.push_back(tok);
+                seen_gen.insert(tok);
+                actual_steps++;
+                if (sp.stop_on_eos && is_eos(tok)) break;
+                if (s % 32 == 0) {
+                    auto tb1 = std::chrono::steady_clock::now();
+                    double ms = std::chrono::duration<double>(tb1 - tb0).count() * 1000.0 / 32.0;
+                    fprintf(stderr, "[BUCKET s=%3d] %.2f ms/tok (%.2f tok/s)\n", s, ms, 1000.0 / ms);
+                    tb0 = tb1;
+                }
+                if (s == 16 || s == 48) {
+                    auto ta0 = std::chrono::steady_clock::now();
+                    int sw = eng.adapt_hot_experts(16);
+                    auto ta1 = std::chrono::steady_clock::now();
+                    adapt_s += std::chrono::duration<double>(ta1 - ta0).count();
+                    fprintf(stderr, "[ADAPT s=%d] swapped=%d in %.1f ms\n", s, sw, std::chrono::duration<double>(ta1 - ta0).count() * 1000.0);
+                }
+                if (p_ms > 0.0) {
+                    std::this_thread::sleep_for(std::chrono::microseconds((int)(p_ms * 1000.0)));
+                }
             }
         }
         auto td1 = std::chrono::steady_clock::now();
         eng.print_moe_hit_stats("end");
         fprintf(stderr, "[SPLIT] emb=%.3fms ple=%.3fms gpu=%.3fms (steps=%d)\n", eng.acc_emb_s*1000.0/std::max(1,eng.acc_steps), eng.acc_ple_s*1000.0/std::max(1,eng.acc_steps), eng.acc_gpu_s*1000.0/std::max(1,eng.acc_steps), eng.acc_steps);
-        fprintf(stderr, "[DECODE] total=%.3fs adapt=%.3fs pure=%.3fs (pure_tps=%.2f)\n",
-                std::chrono::duration<double>(td1 - td0).count(), adapt_s,
-                std::chrono::duration<double>(td1 - td0).count() - adapt_s,
-                (double)std::max(0, n_gen - 1) / std::max(1e-6, std::chrono::duration<double>(td1 - td0).count() - adapt_s));
         double decode_s = std::chrono::duration<double>(td1 - td0).count();
-        int dec_steps = std::max(0, n_gen - 1);
+        fprintf(stderr, "[DECODE] total=%.3fs adapt=%.3fs pure=%.3fs (pure_tps=%.2f)\n",
+                decode_s, adapt_s, decode_s - adapt_s,
+                (double)actual_steps / std::max(1e-6, decode_s - adapt_s));
         double prefill_tps = (double)pids.size() / std::max(1e-6, prefill_s);
-        double decode_tps = (dec_steps > 0) ? ((double)dec_steps / std::max(1e-6, decode_s)) : 0.0;
+        double decode_tps = (actual_steps > 0) ? ((double)actual_steps / std::max(1e-6, decode_s)) : 0.0;
 
         printf("{\"prompt_len\":%zu,\"gen_len\":%zu,\"prefill_s\":%.4f,\"prefill_tps\":%.2f,\"decode_s\":%.4f,\"decode_tps\":%.2f,\"vram_mib\":%.1f,\"rss_gib\":%.2f,\"tokens\":[",
                pids.size(), out.size(), prefill_s, prefill_tps, decode_s, decode_tps, get_vram_used_mib(), get_rss_gib());
@@ -1780,10 +1910,20 @@ int main(int argc, char** argv) {
             if (line.empty()) continue;
             auto req = JsonParser::parse(line);
             std::vector<int64_t> pids;
-            for (auto& x : req["ids"].arr) pids.push_back(x.as_i64());
+            const auto& id_arr = req.has("ids") ? req["ids"].arr : req["prompt_ids"].arr;
+            for (auto& x : id_arr) pids.push_back(x.as_i64());
             int n_gen = req.has("max_tokens") ? req["max_tokens"].as_int() : max_tokens;
             double p_ms = req.has("pace_ms") ? req["pace_ms"].as_double() : pace_ms;
-            run_one(pids, n_gen, p_ms);
+            auto sp = default_sp;
+            if (req.has("temperature")) sp.temperature = (float)req["temperature"].as_double();
+            if (req.has("top_p")) sp.top_p = (float)req["top_p"].as_double();
+            if (req.has("top_k")) sp.top_k = req["top_k"].as_int();
+            if (req.has("min_p")) sp.min_p = (float)req["min_p"].as_double();
+            if (req.has("presence_penalty")) sp.presence_penalty = (float)req["presence_penalty"].as_double();
+            if (req.has("repetition_penalty")) sp.repetition_penalty = (float)req["repetition_penalty"].as_double();
+            if (req.has("seed")) sp.seed = (uint64_t)req["seed"].as_i64();
+            if (req.has("stop_on_eos")) sp.stop_on_eos = (req["stop_on_eos"].as_int() != 0);
+            run_one(pids, n_gen, p_ms, sp);
         }
     } else {
         std::vector<int64_t> pids;
@@ -1792,7 +1932,7 @@ int main(int argc, char** argv) {
         while (std::getline(ss, item, ',')) {
             if (!item.empty()) pids.push_back(std::stoll(item));
         }
-        run_one(pids, max_tokens, pace_ms);
+        run_one(pids, max_tokens, pace_ms, default_sp);
     }
     return 0;
 }
