@@ -1,29 +1,28 @@
-# Benchmark Protocol v2.1
+# Benchmark & Hard-Cap Verification Protocol
 
-Runner: `scripts/bench_protocol_v2.py`.
+Every claim in this repository is governed by a fail-closed measurement contract.
 
-## Hard Caps & Defaults
+## 1. Permanent Hardware Hard Caps
 
-| Parameter | Default / Limit | Verification |
-| :--- | :--- | :--- |
-| Model | `Qwen4-35B-A3B-Cyber-Q4_K_M.gguf` (`cyber_q4km.q4iq` + PLE) | Pinned SHA-256 |
-| Context / Max Gen | `131,072` / `16,384` tokens | Fixed |
-| CPU Threads | `BW_CPU_THREADS=12` (`<= 12` physical cores) | Sysfs topology + `pthread_getaffinity_np` |
-| Peak VRAM | `BW_VRAM_CAP_MB=10850` (`<= 70%` / `11,412 MiB` global) | 50 ms `nvidia-smi` polling (zero samples = FAIL) |
-| Mean GPU Util | `<= 70%` (decode workloads) | 50 ms continuous polling |
-| Host RAM | `BW_RAM_CAP_MB=15360` (`<= 15.0 GiB` process tree + page-cache delta) | 50 ms `/proc` polling (zero samples = FAIL) |
-| Decoding | `temperature=0, top_k=1`, `BW_GPU_COLD_PCT=0`, `BW_CONF_SPEC=1`, `BW_COLD_SCHED_LPT=1`, `BW_DECODE_PLE_OVERLAP=1` | Deterministic greedy |
+| Metric | Hard Ceiling | Verification Method |
+| :--- | :---: | :--- |
+| **Global NVML VRAM** | `≤ 70.0%` (`11,412 MiB` / `11.14 GiB` of `16,303 MiB`) | Background `nvidia-smi --query-gpu=utilization.gpu,memory.used` polling at `50–100 ms`. Zero samples = **FAIL**. |
+| **Mean Active GPU Util** | `≤ 70.0%` | Mean of active (`util > 0`) `nvidia-smi` samples during decode. |
+| **Host RAM** | `≤ 15.0 GiB` (`15,360 MiB`) | Process-tree RSS + OS page-cache delta (`O_DIRECT` keeps delta near zero). |
+| **CPU Threads** | `≤ 12` physical cores (`8P + 4E`) | Sysfs topology discovery + `pthread_getaffinity_np` pinning. |
+| **Parity** | `0-DIFF` (`100%` exact token match) | Greedy decoding (`temperature=0, top_k=1`) vs reference / `nospec`. |
 
-## Fail-Closed Release Gate
+> **WSL2 NVML Note:** Under Windows/WSL2 WDDM, `cudaMemGetInfo` over-reports allocation by `~1,040 MiB` relative to global `nvidia-smi`. `zako-lamq`'s default `--vram-target-mib 12000` lands at **`10,960 MiB` (`67.23%`)** real NVML VRAM.
 
-Every run evaluates `evaluate_release_gate()` and exits **nonzero** if any mandatory check fails:
+## 2. Running the Suites
 
-1. **Mandatory 0-DIFF Parity**: Compares `nospec` vs `dflash2` token-by-token on `RUST_1K` (256 tokens) and `TOOL_CALLING` (full output) with residency frozen (`FREEZE_RESIDENCY`). Missing parity or any token divergence fails the run.
-2. **Tool-Calling Fidelity (`5/5` Gate)**: Validates strict JSON syntax, exact tool count (`3`), exact tool names (`read_file`, `run_cmd`, `patch_file`), argument schema types, and sandboxed repo execution.
-3. **Hard Resource Caps & Non-Empty Telemetry**: Enforces peak VRAM `<= 70%`, peak host RAM `<= 15,360 MiB`, decode mean GPU util `<= 70%`, and `samples > 0` / `ram_samples > 0`. Missing telemetry is never treated as PASS.
-4. **Occupied-Context Recall (`--occupied-sweep`)**: Every needle across `8K`, `32K`, `64K`, `96K`, `124K`, and `112K→16K` must match verbatim (`6/6 PASS`).
+```bash
+# Cyber Q4_K_M Protocol v2.1 (n=3 coding, editing, tool-calling, 0-DIFF release gate)
+python3 scripts/bench_protocol_v2.py
 
-## Workloads
-
-- **Standard Decode Suite**: `RUST_1K` (1,024 tok, n=3), `CODE_1K` (1,024 tok, n=3), `CODE_EDIT_1K` (1,024 tok, n=3), `VERBATIM_EDIT` (893 tok, n=3), `CYBER_AUDIT_1K` (1,024 tok, n=3), `SUSTAINED_2K` (2,048 tok), `REASONING_4K` (4,096 tok), `TOOL_CALLING` (5/5 gate), `SUSTAINED_16K` (16,384 max), `AGENTIC_REAL` (3-turn real-repo workflow).
-- **Occupied-Context Sweep (`--occupied-sweep`)**: `occ_8k`, `occ_32k`, `occ_64k`, `occ_96k`, `occ_124k` (128 gen + needle), plus `occ_112k_gen_16k` (114,688 prompt + up to 16,384 gen + needle).
+# Unified zako direct CLI smoke (LAMQ 262K + Cyber 131K)
+./engines/zako/zako --model models/Qwen4-35B-A3B-LookAtMyQuant-14.7GB --max-tokens 256
+BW_VRAM_CAP_MB=11412 BW_CPU_THREADS=12 ./engines/zako/zako \
+  --model models/Qwen4-35B-A3B-Cyber-Q4_K_M/cyber_q4km.q4iq \
+  --dflash models/DFlash2/dflash2_q4.q4iq --mode both --max-tokens 64
+```

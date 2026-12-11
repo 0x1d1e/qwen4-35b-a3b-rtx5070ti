@@ -1,104 +1,102 @@
-# Fitting a 30.6 GiB MoE Model Inside 11.1 GiB VRAM at 252 tok/s
+# Fitting 35 Billion Parameters Inside 11.1 GiB VRAM
 
-`Qwen4-35B-A3B-Cyber-Q4_K_M` is a 35B-parameter sparse MoE model (40 layers, 256 routed experts per layer, top-8 active) totaling **30.62 GiB** on disk. Running it on a single 16 GB RTX 5070 Ti under Windows/WSL2 while reserving 30% of VRAM and >30 GiB of host RAM for desktop apps imposes a three-way budget:
-
-- **VRAM <= 11.14 GiB** (`11,412 MiB` global including WDDM overhead)
-- **Host RAM <= 15.0 GiB** (`15,360 MiB` process tree + OS page-cache delta)
-- **CPU <= 12 cores** on an Intel Core i7-14700F (`8P + 12E`)
-
-At Wave 66—our first run satisfying all three caps at 0-DIFF greedy parity—`RUST_1K` decoded at `61.3 tok/s` and `VERBATIM_EDIT` at `116.0 tok/s`. By Wave 109 (`c5de07c`), those same workloads reach **132.7 tok/s** (`134.1` peak) and **224.8 tok/s** (**252.3** peak), `CODE_EDIT_1K` peaks at **183.0 tok/s**, `TOOL_CALLING` reaches **112.6 tok/s** (`5/5 PASS`), and occupied-context decode reaches **87.9–109.0 tok/s** across `8K–124K` (**115.3 tok/s** sustained at `112K→128K`)—all without lowering quantization, breaking 0-DIFF parity, or exceeding any cap.
-
-This report documents *why* each bottleneck dominated when it did, the exact mechanism that removed it, and the ideas that failed.
+*A 135-commit systems engineering essay on building **`zako`**—a unified, zero-PyTorch Blackwell `sm_120a` + Intel AVX-VNNI inference engine for Qwen4-35B-A3B (`Cyber Q4_K_M` at 131K and `LookAtMyQuant-14.7GB` at 262K) under hard workstation resource caps.*
 
 ---
 
-## 1. Where the 30.62 GiB Lives
+> **TL;DR.** Running a 35B-parameter Mixture-of-Experts model (40 layers, 256 routed experts/layer, top-8 active) on a single 16 GB consumer GPU while keeping the workstation usable imposes three simultaneous hard walls: **≤ 70% global VRAM (`11,412 MiB`)**, **≤ 15.0 GiB host RAM (`15,360 MiB`)**, and **≤ 12 CPU cores** (`8P + 4E`). Across 135 commits and four distinct architectural eras—from our first `llama.cpp` SM 12.0 build (`6e4b096`) to ditching every external runtime for our own standalone C++/CUDA engine **`zako`** (`a39be93`)—we pushed **Cyber Q4_K_M (`30.62 GiB`, 131K)** to **252.3 tok/s peak** (`132.7` RUST_1K, `115.3` at `112K→128K`, `228 tok/s` B=8), and **LookAtMyQuant-14.7GB (`262,144` ctx)** to **87.77 tok/s pure** (`91.02` peak bucket) at **4.34 GiB RSS** and **100% 256K NIAH recall**—every result verified at **0-DIFF greedy parity**.
 
-A naive split puts layers on GPU and spills whole layers to CPU. That wastes GDDR7 bandwidth on rarely routed experts and forces dense attention/GDN projections over PCIe. Instead, we partition by tensor access frequency:
-
-```text
-30.62 GiB Q4_K_M Weights + KV + Drafter
-├── GDDR7 VRAM (9.46–11.10 GiB peak / 59.4%–69.7% global)
-│   ├── Dense Attn / GDN / Shared Experts / lm_head   2.50 GiB  (100% resident, INT8-TC packed)
-│   ├── INT4 KV Cache (131,072 ctx, 10 QSA layers)    0.68 GiB  (100% resident)
-│   ├── DFlash2 Speculative Drafter (Q4_0)            0.40 GiB  (100% resident)
-│   ├── Hot Routed Experts + Idle Prefill Slab Cache ~6.10 GiB  (online decaying-LFU)
-│   └── Per-layer CUDA Graphs + WDDM overhead        ~0.62 GiB
-├── Host DDR5 RAM (13.13–13.20 GiB peak / 15.0 GiB cap)
-│   └── Cold Routed Experts (~59%)                   ~9.98 GiB  (pinned AVX-VNNI zero-copy)
-└── NVMe SSD (O_DIRECT, zero OS page-cache bloat)
-    ├── PLE N-gram Table (per_layer_token_embd)      10.73 GiB  (20 MiB lock-free RAM cache + L0 overlap)
-    └── Token Embeddings (token_embd)                 0.95 GiB  (16 MiB lock-free RAM cache)
-```
+![The 135-commit performance frontier across Cyber Q4_K_M and LookAtMyQuant-14.7GB](../assets/hero-journey.svg)
 
 ---
 
-## 2. Per-Step Execution Pipeline
+## 1. The Physical Problem
 
-Every speculative decode step drafts 7 tokens on GPU (`graph_df_draft`), reads exact post-selector top-16 softmax probabilities over zero-copy `PinnedStepIO::df_probs[8]`, picks the optimal graph-covered verify width `vt ∈ {4, 6, 8}` via `bw_contract::ConfidenceVerifyPolicy`, overlaps decode PLE lookup behind Layer-0 GPU execution (`BW_DECODE_PLE_OVERLAP=1`), and executes 40 overlapped GPU+CPU layers with LPT-ordered pipelined cold-MoE tile stealing (`bw_contract::ColdSchedulePolicy`):
+`Qwen4-35B-A3B` is a hybrid architecture combining **30 Gated DeltaNet (GDN)** recurrent layers, **10 Full Attention (QSA Top-K)** layers, **Hyper-Connection (4× residual stream)** mixers, a **10.73 GiB Per-Layer Embedding (PLE) N-gram table**, and **40 × 256 = 10,240 routed MoE experts** (8 active per token).
 
-```text
-[GPU Stream: Blackwell sm_120a]                    [CPU Pool: 12T Sysfs-Pinned AVX-VNNI]
-   │                                                  │
-   ├─ graph_df_draft (DFlash2 Q4_0)                   │
-   │   └─ k_df_selector_greedy_iq ──(df_probs[7])────▶├─ ConfidenceVerifyPolicy → vt ∈ {4,6,8}
-   │                                                  │
-   ├─ g_l_pre[b][l] (CUDA Graph, canonical helper)    │  (Layer 0: cpu_ple_compute_host overlapped)
-   │   ├─ Attention / GDN + Router                    │  (persistent grow-only 8P+4E spin pool)
-   │   └─ k_mirror_cold_d2h ──(zero-copy D2H)────────▶├─ ColdSchedulePolicy: LPT sort + 16-tile steal
-   │                                                  │   ├─ 4-row zero-spill AVX-VNNI (MT ∈ {1,2})
-   ├─ g_l_moe[b][l] (CUDA Graph, canonical helper)    │   ├─ Inline AVX2 Q8 quant on last GU tile
-   │   ├─ Hot Experts (GDDR7 INT8-TC)                 │   └─ Zero-barrier transition into DN tiles
-   │   └─ (overlapped with CPU cold MoE)              │
-   ├─ k_hc_combine_cvec_norm_q8 ◀─(zero-copy H2D)─────┴─ AVX2 deterministic per-token reduction
-   │   (fuses cold sum via 64-bit slot bitmask)
-```
+On a single **NVIDIA RTX 5070 Ti** (`16,303 MiB` GDDR7, `SM 12.0` Blackwell, `70 SMs`, `~896 GB/s` peak) paired with an **Intel Core i7-14700F** (`8P + 12E`, DDR5 measured roofline `79.76 GB/s`) under Windows/WSL2, two truths dominate everything:
+
+1. **You cannot fit the model in VRAM.** `Cyber Q4_K_M` is `30.62 GiB` on disk (`16.88 GiB` routed experts + `10.73 GiB` PLE + `2.50 GiB` dense + `0.95 GiB` embed). Even `LookAtMyQuant-14.7GB` (`RTR3/RTR4` 3–4 bit trellis MoE + `LM5/LM8/NVFP4R` dense) exceeds our `11.14 GiB` (`70%`) global VRAM ceiling once KV caches, scratchpad, and WDDM desktop overhead are accounted for.
+2. **You cannot naively offload to CPU or PCIe.** At `~20 GB/s` effective PCIe Gen4 UVA and `79.76 GB/s` DDR5, streaming cold experts naively collapses decode to `12–25 tok/s`, while touching the `10.73 GiB` PLE table via `mmap` silently blows past the `15.0 GiB` host RAM cap through Linux page-cache inflation.
+
+Every optimization in this repository exists to defeat one of four physical bottlenecks: **memory placement**, **PCIe/DDR5 transfer hiding**, **WDDM kernel-launch latency**, and **compute-bound microkernel efficiency**.
 
 ---
 
-## 3. Five Bottleneck Regimes (Waves 66 → 109)
+## 2. Four Eras of the Journey (Commits #1 → #135)
 
-Profiling every layer (`BW_PROFILE_LAYERS=1`, `BW_PROFILE_ROOFLINE=1`) exposed five distinct regimes.
+### Era I — Pushing `llama.cpp` on Blackwell SM 12.0 (Commits 1–37, Waves 1–37)
+*Commits `6e4b096` → `54998c4` (2026-12-08)*
 
-| Wave | Commit | Mechanism | `RUST_1K` | `CODE_1K` | `CODE_EDIT_1K` | `VERBATIM_EDIT` | `TOOL` | `SUST_16K` |
-| :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| 66 | `wave66` | 0-DIFF parity + `O_DIRECT` PLE | 61.3 | 71.4 | — | 116.0 | 55.4 | — |
-| 91 | `532b006` | `10850 MiB` cap + 131K sweep | 69.9 | 73.5 | 86.1 | 136.2 | 62.9 | 65.8 |
-| 97 | `050293c` | Zero-copy `cudaHostAllocMapped` D2H/H2D | 73.3 | 82.8 | 93.5 | 143.7 | 74.6 | 82.0 |
-| 101 | `89dfd99` | Graphs `B={1,4,6,8}` + 4-row `M==1` Down | 94.5 | 117.1 | 145.3 | 197.4 (`215.3` pk) | 102.7 | 96.3 |
-| 105 | `349b962` | Canonical 4-row `MT∈{1,2}` + zero-barrier steal + async PLE | 100.6 | 122.7 | 122.2 | 190.4 (`216.9` pk) | 98.7 | 100.3 |
-| 108 | `b296539` | Confidence-gated per-step `vt ∈ {4,6,8}` (`df_probs[7]`) | 130.1 | 142.7 | 168.3 | 205.0 (`236.5` pk) | 102.8 | 125.4 |
-| **109** | **`c5de07c`** | **LPT pipelined cold-MoE (`ColdSchedulePolicy`) + L0 PLE overlap** | **132.7** | **140.5 (`150.1` pk)** | **155.7 (`183.0` pk)** | **224.8 (`252.3` pk)** | **112.6** | **120.2** |
+We began by porting our RTX 3050 SM 8.6 work (`6e4b096`) to Blackwell `sm_120a` and asking how fast a heavily patched `llama.cpp` could run aggressive sub-10 GB quantizations (`L4-Fast-NVFP4`, `GSQ-RCO-IQ2_S`, `Sub10G-MTP`):
 
-*All numbers are median decode tok/s (`n=3` on 1K suites, `n=1` on `TOOL` and `SUST_16K`).*
+- **Self-contained NVFP4 & SM 12.0 MMQ dispatch (`b3189e0`, `b54bb8b`, `d6713b1`)**: Tuned `MMQ` vs `MMVF` crossovers for 70-SM Blackwell and enabled `mmq-few` Tensor Cores for `IQ1/IQ2` `MUL_MAT_ID` (`+26.2%` on `RUST_1K` → `198.82 tok/s`).
+- **Draft-vocab & speculative fixes (`a762bac`, `f733568`, `3f04017`)**: Built a 40K frequency-ranked `d2t` draft vocabulary for DFlash2, added Native MTP + FlashHead + backend sampling (`270.62 tok/s`), and fixed a silent DFlash2 feature-routing bug (`hc_stream_mean` → `attn_mix.cur`, **+73 tok/s** overnight to `315.3 tok/s` `EDIT_1K`, mean accept `5.04`).
+- **Single CUDA Graph & MoE microkernels (`7badeb2`, `8ed1c60`, `7cdee67`, `54998c4`)**: Host-gathered PLE for `splits=1` (`-690 MiB` VRAM), replaced per-token syncs with a zero-sync pinned H2D ring, wrote a 16-lane half-warp short-K `ffn_down_exps` kernel, and hoisted `y_q8_1` into registers across `gate+up` (`rpb=4`) — hitting **360.9 tok/s `CODE_EDIT_1K`** and **555.5 tok/s verbatim edit**.
 
-### Regime A: Host-Device Synchronization & Copy Overhead (Waves 94–98)
-- **Zero-copy mapped host buffers (Waves 96–97)**: Moving `h_cold_packed` and cold activation mirrors to `cudaHostAllocMapped` eliminated 80 explicit `cudaMemcpyAsync` calls per step.
-- **CPU-side deterministic reduction (Wave 98)**: Reducing cold expert outputs per token on CPU before GPU combine cut H2D PCIe payload by `4.4×` while keeping exact deterministic FP32 summation order.
-
-### Regime B: CPU Cold MoE DDR5 & Heterogeneous Load Imbalance (Waves 99–105)
-- **Physical core topology (`8P + 4E`)**: Sysfs-discovered physical cores (`69.00 GB/s`) beat `8P + 4SMT` (`61.09 GB/s`) by `+12.9%`.
-- **Zero-barrier work-stealing + 4-row `MT ∈ {1,2}` AVX-VNNI (Waves 100–105)**: Lock-free atomic tile stealing eliminated P-core stalls waiting on E-cores; 4-row zero-spill AVX-VNNI halved activation loads for both `M==1` and `M==2`; async Layer-0 PLE prefetch overlapped NVMe reads with prefill.
-
-### Regime C: Architecture & Verification Hardening (Wave 102)
-- **DDD + Pragmatic Refactor (`d05c466`)**: Unified eager and CUDA-Graph execution around single canonical layer helpers (`run_layer_pre_canonical`, `run_layer_moe_canonical`), centralized budget/state invariants in `engine_contracts.hpp`, enforced fail-closed `RELEASE_GATE` (rejecting missing telemetry, parity diffs, or cap breaches), and added bounded deadlines to `serve_q4km.py`.
-
-### Regime D: Wasted Speculative Verify Width on Low-Confidence Steps (Wave 108)
-- **Bottleneck**: Legacy adaptive speculation relied on a lagging acceptance EMA across prior steps, forcing `B=8` verify (`943 MB` cold DDR5 read, `42.5 ms`) even when the current draft block had low confidence on token 1–2.
-- **Causal mechanism**: `k_df_selector_greedy_iq` emits 7 post-selector top-16 softmax probabilities (`28 B`) into zero-copy `PinnedStepIO::df_probs` at 0 extra kernels and 0 extra VRAM. `bw_contract::ConfidenceVerifyPolicy` evaluates `E[acc | vt] / lat_ms[vt]` with online-calibrated `q_s = p_s^gamma` and selects `vt ∈ {4, 6, 8}` *before* target verification.
-
-### Regime E: `8P + 4E` Coarse-Expert Straggler Tail & Unoverlapped Decode PLE (Wave 109)
-- **Bottleneck**: Live layer profiling (`BW_PROFILE_LAYERS=1`) showed cold AVX-VNNI achieving only `45.5 GB/s` (`13.22 ms/step`) against `69.0 GB/s` DDR5 peak, plus `1.79 ms/step` unoverlapped decode PLE. Whenever a layer hit `n_groups >= 12` (common at `B ∈ {6, 8}`), the legacy `mode == 0` path fell back to coarse 1-expert-per-thread dispatch: an E-core assigned a multi-token expert (`M >= 2`) created a `19.5%–73.1%` straggler tail (`36.0–50.8 GB/s` vs `59.9–62.3 GB/s` in standalone `270 MB` microbenchmarks).
-- **Causal mechanism**: `bw_contract::ColdSchedulePolicy` (`BW_COLD_SCHED_LPT=1`) applies LPT ordering (descending token count `M`) and enables zero-barrier pipelined 16-tile GU→DN work-stealing across all multi-thread layers (`n_groups <= 128`), keeping FP32 math bit-identical. Simultaneously, `BW_DECODE_PLE_OVERLAP=1` runs `cpu_ple_compute_host()` immediately after launching Layer-0 GPU work (`g_l_pre[0]` + `g_l_moe[0]`), hiding decode PLE lookup behind Layer-0 GPU execution.
-- **Measured result**: Paired 3-way ablation (`n=3` median) confirmed additive gains across all four coding/edit suites (`RUST_1K +8.7%`, `CODE_1K +9.6%`, `CODE_EDIT_1K +35.4%`, `VERBATIM_EDIT +24.6%`); full certified runs pushed `VERBATIM_EDIT` to **224.8 med / 252.3 pk (`5.28×`)**, `TOOL_CALLING` to **112.6 (`5/5 PASS`)**, `CYBER_AUDIT_1K` to **121.7**, `REASONING_4K` to **135.7**, and occupied-context `8K–124K` decode up **`+2.3%` to `+27.6%`** (`87.9–109.0 tok/s`).
+**Why Era I ended:** `llama.cpp`'s generic scheduler, multi-backend abstraction, and graph-splitting heuristics still burned `~4 ms/cycle` of overhead that no flag could erase.
 
 ---
 
-## 4. Negative Results (Rejected Fail-Closed)
+### Era II — Breaking Free with `qwen4_fast` & Controlled Falsification (Commits 38–57, Waves 38–54)
+*Commits `9f8fd46` → `f514c56` (2026-12-08)*
 
-1. **`BW_GPU_COLD_PCT=20`**: Failed 0-DIFF greedy parity (`RUST_1K` idx 7, `TOOL_CALLING` idx 25) and regressed `RUST_1K` (`96.9` vs `100.6` TPS).
-2. **110K-token Soft-KL DFlash2 distillation (Waves 106–107)**: Built full `TRC2` teacher-state dumper (`94.97%` argmax match) and bit-exact GPU `q4_0_ste` trainer; calibration loss dropped `2.521 → 2.114` nats, but held-out greedy `E[acc]` did not beat stock `dflash2_q4.q4iq` (`4.612` vs `4.635`). Stock weights retained.
-3. **4-width verify grid `{2, 4, 6, 8}` (`B=2` CUDA graph)**: 0-DIFF PASS, but fixed per-step GPU/attention/PLE cost made `B=2` sub-optimal (`RUST_1K 130.1 → 115.1`, `CODE_1K 142.7 → 134.3`). Reverted.
-4. **Cross-request persistent `ConfidenceVerifyPolicy`**: 0-DIFF PASS, but carrying `gamma` and `lat_ms` across unrelated prompts poisoned subsequent prompts (`RUST_1K 130.1 → 120.2`, `CODE_1K 142.7 → 124.5`). Per-request isolation retained.
-5. **`_MM_HINT_NTA` + inner-loop block-ahead prefetch (`cpu_cold_moe.hpp`)**: Regressed `RUST_1K` (`130.1 → 127.7`) and broke 0-DIFF parity (`idx 137 / 184`). Reverted.
-6. **`QWEN4_PF_CHUNK > 512` (768/1024)**: `h_ple_emb_tmp` is fixed at 512 tokens and larger prefill scratch steals `~125` hot VRAM experts (`3078 → 2953`) from decode under `BW_VRAM_CAP_MB=10850`. Rejected.
+To isolate pure hardware speed on `Sub10G-MTP`, we moved to a stripped CUDA runtime (`qwen4_fast`) and enforced strict **5-trial median** and **0-DIFF parity** methodology:
+
+- **IQ1_S parity & 9.72 ms mega-graph (`9f8fd46`, `94e7d84`, `8628e72`)**: Added the missing `IQ1_S` kernel for `100%` 0-diff parity and tuned SM 12.0 MoE + UVA overlap to **424.5 tok/s `CODE_EDIT_1K`** (`380.4` `RUST_1K`, `359.9` sustained 2K) and **657.4 tok/s** with adaptive hybrid-copy (`a66d4d4`).
+- **248K occupied-context NIAH (`359306c`, `8539a33`)**: Verified `5/5` needle recall across `8K–120K` and **248K NIAH PASS** (`4,412.9 tok/s` prefill, `186.9 tok/s` decode at `11.44 GiB`).
+- **Rigorous falsifications (`8111f03`, `b4d089c`, `6ff6183`)**: Three plausible ideas *failed* and were reverted with receipts: hoisting `q8_1` registers in 8-warp SMEM MoE (`-2.7 tok/s`), L2 persistence arena + streaming bypass (`-0.8 tok/s`), and persistent-CTA MoE (`-10 tok/s`).
+
+**Why Era II ended:** Sub-10 GB `IQ1_S`/`IQ2_S` quants proved the silicon ceiling, but real coding/agentic work demanded **full-fidelity `Q4_K_M` (`30.62 GiB`)** and **262K-context `LookAtMyQuant-14.7GB`**—both strictly inside `≤ 70%` VRAM and `≤ 15 GiB` RAM.
+
+---
+
+### Era III — Standalone Blackwell `sm_120a` + AVX-VNNI Hybrid for Cyber `Q4_K_M` (Commits 58–119, Waves 55–118)
+*Commits `b40f370` → `bf12923` (2026-12-09 – 2026-12-10)*
+
+This 62-commit campaign engineered a bespoke heterogeneous engine (`Q4_K_M`, `131,072` ctx / `16,384` max gen) where GPU and CPU execute the same MoE layer simultaneously without violating any cap:
+
+1. **Zero-Page-Cache `O_DIRECT` I/O (`4480895`, `aea7914`)**: Moved the `10.73 GiB` IQ4_NL PLE table and `0.95 GiB` BF16 embeddings to `O_DIRECT` NVMe reads backed by tiny lock-free hot-row caches (`160 MiB` + `128 MiB`), permanently eliminating OS page-cache bloat and locking total process-tree + page-cache RAM under `15.0 GiB`.
+2. **DDR5 Roofline & Residency Economics (`8112739`, `c776a66`, `58952a3`, `aabe0d1`, `6b7aca3`)**: Measured the i7-14700F DDR5 roofline at **`79.76 GB/s`**, proved Tier-4 NVMe cold-expert offload worked (`Wave 73–74`), then discovered that tightening VRAM placement to `10,850 MiB` (`69.5%` global) eliminated Tier-4 NVMe expert reads entirely (`Wave 85–86`).
+3. **Zero-Copy PCIe + Fused Reduction (`3083f79`, `050293c`, `2be8f38`)**: Replaced host-bounce copies with `cudaHostAllocMapped` cold buffers (`h_cold_packed`) and fused AVX2 per-token cold reduction directly into `k_hc_combine_cvec_norm_q8` (**4.4× less PCIe traffic**).
+4. **Per-Layer CUDA Graphs + Dynamic `8P+4E` Work-Stealing AVX-VNNI (`2c6a31a`, `9d9ba92`, `89dfd99`, `7d2bac5`, `b588691`, `349b962`, `c5de07c`)**:
+   - Eliminated **920 WDDM kernel launches/step** via per-layer CUDA graphs (`g_l_pre` + `g_l_moe`) for all batch sizes `B ∈ {1, 4, 6, 8}`.
+   - Built a persistent, grow-only 12-thread (`8P+4E`) AVX-VNNI worker pool with **4-row zero-spill `MT=1..4` Q4_K microkernels**, zero-barrier Phase 1→2 pipelining, and **LPT (Longest-Processing-Time-first)** scheduling overlapped with Layer-0 PLE prefetch.
+   - Result at **Wave 109 (`c5de07c`)**: **252.3 tok/s peak** (`224.8` median) on `VERBATIM_EDIT`, **132.7–155.7 tok/s** median (`183.0` peak) on 1K coding/editing, **112.6 tok/s** `TOOL_CALLING` (`5/5 PASS`), and **87.9–115.3 tok/s** across `8K–128K` occupied context (`6/6` needle recall).
+5. **DDD & Pragmatic Refactor + Fail-Closed Science (`d05c466`, `270cc0f`)**: Wave 102 hardened fail-closed release gates, sysfs CPU topology discovery, and state/budget contracts. Wave 112 collected a **2M-token** on-policy + Magicoder TRC2 dataset for DFlash2 soft-KL distillation—and **rejected it fail-closed** when it regressed live coding acceptance (`techniques/rejected-dflash2-soft-kl-distillation.md`).
+6. **Multi-User Paged KV & Continuous Batching (`8682ba9`, `8502de7`, `d17537e`, `bf12923`)**: Dynamic 256-tok paged KV pool + multi-B LRU CUDA graph cache + multi-slot prefill hit **228 tok/s aggregate (`B=8`) at `59.5%` VRAM** and **839–853 tok/s prefill** (`2.19×` speedup), guaranteeing uniform `131K` ctx + `16K` gen per user.
+
+---
+
+### Era IV — LookAtMyQuant-14.7GB (`262K`) & The Unified `zako` Engine (Commits 120–135, Waves 0–22)
+*Commits `259b4bc` → `a39be93` (2026-12-10 – 2026-12-11)*
+
+With Cyber Q4_K_M dialed in at `131K`, we tackled **`Qwen4-35B-A3B-LookAtMyQuant-14.7GB`** (trellis-quantized `RTR3/RTR4` MoE + `LM5/LM8/NVFP4R` dense + Flash PLE) targeting a full **262,144-token context / 32,768-token generation** window inside the exact same `≤ 70%` VRAM, `≤ 70%` GPU util, and `≤ 15 GiB` RAM caps:
+
+1. **Python/Triton Hybrid Ladder (`259b4bc` → `481c30d`, Waves 0–20)**:
+   - Climbed from `44.78 tok/s` decode (`Wave 0–2`) → `51.81` (`70-SM` tuned) → `57.49` uncapped / `50.86` strict-cap (`Wave 20` zero-VRAM adaptive hot-expert swapper).
+   - Crushed prefill from `93 tok/s` → **`1,109.5 tok/s` @ 2K** and **`1,073.6 tok/s` @ 32K** via grouped BF16 Tensor-Core `packed_matmul`, per-head `host_q8` KV bulk-DMA staging, and 1-sync shared grouping (`Waves 7–16`).
+   - Survived the **Full 256K (`262,144`) NIAH Torture Suite (`Waves 17–19`)**:
+     - **64K**: `1,034.8 tok/s` prefill (`63.3s`), `100%` passkey recall @ `32.7K` depth, `25.39 tok/s` post-64K decode (`69.3%` VRAM).
+     - **128K**: `981.0 tok/s` prefill (`133.6s`), `100%` passkey recall @ `65.5K` depth, `24.74 tok/s` post-128K decode (`69.75%` VRAM).
+     - **256K (`262,144`)**: **`905.7 tok/s` prefill (`289.3s`)**, **`100%` passkey recall @ `131K` depth**, `21.81 tok/s` post-256K decode (`69.11%` VRAM, `13.30 GiB` RSS, `ALL_PASS`).
+2. **Ditching PyTorch Completely — Native `zako` (`3a108c6` → `a39be93`, Waves 21–22)**:
+   - Python/Triton launch overhead capped decode at `57.5 tok/s` and burned `13.30 GiB` RSS. We threw it all away and wrote a **zero-PyTorch, zero-dependency C++/CUDA `sm_120a` engine from scratch**:
+     - Custom `safetensors` `mmap` loader, native CPU Flash PLE + token embedder, coalesced `uint4`-staged hybrid GDDR7/UVA `RTR3/RTR4` MoE kernels, fused `HC`/`GDN`/`QSA Split-K` kernels, and full `T=1` CUDA Graph capture.
+     - **Wave 21 (`3a108c6`)**: Instant **+48.6% decode jump** (`57.49` → `85.43 tok/s` pure), **-62% RSS** (`13.30` → `5.09 GiB`), `3.85s` cold load.
+     - **Wave 22 (`a39be93`) — Unified **`zako`** Engine**: Unified BOTH backends (`zako-lamq` + `zako-cyber`) behind a single auto-detecting CLI (`engines/zako/zako`) and HTTP server (`serve_zako.py`), added **dual-stream GDN & FA overlap**, **batched per-side `adapt_hot_experts`** (`300 ms → 202 ms`), **1-launch emb replicator**, **zero-extra-VRAM BF16 Tensor-Core `cublasGemmEx` MoE prefill** (`197.4 → 352.4 tok/s` @ 2K, `1.79×`), raised `--vram-target-mib 12000` (`10,960 MiB` = `67.23%` real NVML VRAM), and removed `--use_fast_math` on `zako-lamq` for exact IEEE math.
+     - Result: **`87.77 tok/s` pure (`91.02` peak bucket) / `82.06` e2e** at **`4.34 GiB` RSS**, **`67.23%` NVML VRAM**, **`51.39%` GPU util** (`ALL_PASS=True`), while `zako` on **Cyber Q4_K_M** delivers **`65.4` nospec / `130.6` DFlash2 (`64/64 0-DIFF PASS`)** at **`62.76%` NVML VRAM**.
+
+![Long-context scaling and 100% NIAH recall across Cyber 8K–128K and LAMQ 2K–256K](../assets/occupied-context.svg)
+
+---
+
+## 3. Lessons That Generalized
+
+1. **Measure the real OS/NVML ceiling, not `cudaMemGetInfo`.** On WSL2 WDDM, `cudaMemGetInfo` over-reports allocation by `~1,040 MiB` vs global `nvidia-smi` (`12,000 MiB` target = `10,960 MiB` real NVML). Discovering this unlocked `+850 MiB` of legal GDDR7 residency (`91.3% → 92.8–98.0%` MoE hit rate).
+2. **Never trust a heuristic without a fail-closed falsification.** Across 135 commits, we falsified and reverted `q8_1_reg` hoisting, L2 persistence arenas, persistent-CTA MoE, inter-layer prefetch (`Wave 87–89`), tree speculation, and a 2M-token DFlash2 soft-KL distillation run (`Wave 112`). Every rejected hypothesis is preserved in [`techniques/`](../techniques/README.md) so nobody wastes time rediscovering it.
+3. **Own the entire critical path.** Eliminating PyTorch/Triton (`Wave 21–22`) cut host RAM by `67%`, cut load time by `>5×`, and added `+30 tok/s` of pure decode speed on the exact same GPU and weights.
+
+---
+
+*Next: [System Architecture & DDD Boundaries](architecture.md) · [Receipt-Backed Evidence Ledger](evidence.md) · [Reproduction Guide](reproduce.md)*

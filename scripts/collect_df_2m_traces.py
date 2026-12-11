@@ -36,11 +36,11 @@ def start_engine(dump_path: str | None = None) -> subprocess.Popen:
     env["BW_GPU_COLD_PCT"] = "0"
     env["LD_LIBRARY_PATH"] = f"/usr/local/cuda/lib64:/usr/lib/wsl/lib:{env.get('LD_LIBRARY_PATH', '')}"
     cmd = [
-        f"{ROOT}/engines/blackwell_q4km/blackwell_q4km",
+        f"{ROOT}/engines/zako/zako",
         "--model", f"{ROOT}/models/Qwen4-35B-A3B-Cyber-Q4_K_M/cyber_q4km.q4iq",
         "--ple-gguf", f"{ROOT}/models/Qwen4-35B-A3B-Cyber-Q4_K_M/Qwen4-35B-A3B-Cyber-Q4_K_M.gguf",
         "--dflash", f"{ROOT}/models/DFlash2/dflash2_q4.q4iq",
-        "--expert-profile", f"{ROOT}/engines/blackwell_q4km/profiles/expert_profile_q4ep.bin",
+        "--expert-profile", f"{ROOT}/engines/zako/profiles/expert_profile_q4ep.bin",
         "--max-seq", "131072", "--kv", "int4", "--serve-stdin",
     ]
     if dump_path:

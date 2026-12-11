@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(os.environ.get("QWEN4_ROOT", Path(__file__).resolve().parent.parent))
-BIN = ROOT / "engines/blackwell_q4km/blackwell_q4km"
+BIN = ROOT / "engines/zako/zako"
 MODEL = ROOT / "models/Qwen4-35B-A3B-Cyber-Q4_K_M/cyber_q4km.q4iq"
 PLE_GGUF = ROOT / "models/Qwen4-35B-A3B-Cyber-Q4_K_M/Qwen4-35B-A3B-Cyber-Q4_K_M.gguf"
 if not MODEL.exists():

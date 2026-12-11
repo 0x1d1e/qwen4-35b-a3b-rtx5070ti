@@ -1,46 +1,63 @@
 # Evidence Ledger
 
-Every performance claim in this repository maps to a checked-in JSON receipt under `benchmarks/`. Raw measurements are never edited after capture.
+Every performance and correctness claim in this repository maps to an immutable JSON receipt in `benchmarks/`. Raw measurements are never edited after capture.
 
-## Measurement Definitions
+---
 
-- **Decode (`dec_tps`)**: Generated tokens divided by decode interval; `n=3` suites report the median (and peak where noted).
-- **Peak VRAM (`vram_peak_mib`, `vram_peak_pct`)**: Global device memory (`nvidia-smi` at 50 ms intervals during generation) divided by `16,303 MiB`. Includes Windows WDDM and desktop overhead.
-- **Host RAM (`ram_peak_mib`)**: Process-tree RSS + system page-cache delta across the run. Cap: `<= 15,360 MiB` (`15.0 GiB`). Zero samples = unverified failure.
-- **Parity (`nospec` vs `dflash2`)**: Token-by-token exact equality under `temperature=0, top_k=1` with residency frozen (`FREEZE_RESIDENCY`).
-- **Release Gate (`release_gate.passed`)**: Fail-closed aggregate check exiting nonzero on any parity, cap, tool-calling, needle, or missing-telemetry failure.
+## 1. Unified `zako` Engine (Wave 22, Commit `a39be93`)
 
-## Active Receipts (Wave 109, Commit `c5de07c`)
+Receipt: [`benchmarks/wave22_zako_unified.json`](../benchmarks/wave22_zako_unified.json)
 
-| Receipt | Scope | Headline Verified Numbers | Caps & Gates |
-| :--- | :--- | :--- | :--- |
-| [`benchmarks/wave109_lpt_ple_overlap_n3.json`](../benchmarks/wave109_lpt_ple_overlap_n3.json) | Wave 109 full suite (`BW_COLD_SCHED_LPT=1`, `BW_DECODE_PLE_OVERLAP=1`, `BW_CONF_SPEC=1`, `10850` VRAM cap, `15360` RAM cap, `12T`) | `VERBATIM_EDIT` **224.8** med / **252.3** pk (`acc 7.45`); `CODE_EDIT_1K` **155.7** / **183.0** pk; `CODE_1K` **140.5** / **150.1** pk (`45.2 step/s`); `RUST_1K` **132.7** / **134.1** pk (`43.1 step/s`); `CYBER_AUDIT_1K` **121.7** / **127.3** pk; `REASONING_4K` **135.7** (`4,096` tok); `SUSTAINED_16K` **120.2** (`5,627` tok); `TOOL_CALLING` **112.6** | **0-DIFF PASS** (`RUST_1K 256/256`, `TOOL_CALLING 411/411`); Tool `5/5 PASS`; VRAM **59.4%** (`9,684 MiB`); RAM **13.13 GiB** (`13,444.6 MiB`); GPU **51.2–65.6%**; **`RELEASE_GATE: PASS`** |
-| [`benchmarks/wave109_occupied_sweep_128k.json`](../benchmarks/wave109_occupied_sweep_128k.json) | Wave 109 131K occupied-context sweep (`10850` VRAM cap, `12T`) | `occ_8k` `890.9` pf / **87.9** dec; `occ_32k` `897.9` / **95.3**; `occ_64k` `900.1` / **95.0**; `occ_96k` `898.3` / **88.4**; `occ_124k` `898.6` / **109.0**; `occ_112k_gen_16k` `898.2` pf / **115.3** dec (`13,372` gen, `128,060` total ctx) | **0-DIFF PASS**; **6/6 needle PASS**; VRAM **59.4%** (`9,684 MiB`); RAM **13.20 GiB** (`13,518.9 MiB`); **`RELEASE_GATE: PASS`** |
-| [`benchmarks/wave108_conf_adaptive_vt_n3.json`](../benchmarks/wave108_conf_adaptive_vt_n3.json) | Wave 108 baseline (`BW_CONF_SPEC=1`, `LPT=0`, `PLE=0`, `10850` VRAM cap, `12T`) | `VERBATIM_EDIT` `205.0` / `236.5` pk; `CODE_EDIT_1K` `168.3` / `177.7`; `CODE_1K` `142.7` / `148.8`; `RUST_1K` `130.1` / `137.1`; `CYBER_AUDIT_1K` `112.6`; `REASONING_4K` `130.1`; `SUSTAINED_16K` `125.4` (`7,427` tok); `TOOL_CALLING` `102.8` | **0-DIFF PASS**; Tool `5/5 PASS`; VRAM **59.4%** (`9,684 MiB`); RAM **13.14 GiB** (`13,453.7 MiB`); **`RELEASE_GATE: PASS`** |
-| [`benchmarks/wave63_llama_matched.json`](../benchmarks/wave63_llama_matched.json) | Matched `llama-server-sm120` baseline (`12T`, `-ot .ffn_.*_exps.=CPU`, `131K`) | `VERBATIM_EDIT` `42.6`; `CODE_EDIT_1K` `42.2`; `CODE_1K` `42.1`; `TOOL_CALLING` `42.7`; `RUST_1K` `41.6` | VRAM **75.8%** (`12,350 MiB`, exceeds 70% cap); RAM `19.6 GiB` |
+| Track / Workload | Pure Decode | E2E Decode | Prefill (GPU / E2E) | MoE VRAM Hit | NVML VRAM | GPU Util | Host RSS | Gate |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **LAMQ · Coding 256-tok** (`262K` arch) | **87.77 tok/s** (`91.02` peak) | **82.06 tok/s** | 72.1 tok/s (`45` tok) | 92.8% | 10,960 MiB (**67.23%**) | **51.39%** | **4.34 GiB** | **ALL_PASS** |
+| **LAMQ · 2K Prefill + 64 dec** | 67.67 tok/s | 52.85 tok/s | **352.4** / 341.3 tok/s | **97.4%** | 10,962 MiB (**67.24%**) | ≤ 70% | **4.28 GiB** | **ALL_PASS** |
+| **LAMQ · 8K Prefill + 64 dec** | 72.48 tok/s | 55.54 tok/s | **322.1** / 318.4 tok/s | **98.0%** | 10,962 MiB (**67.24%**) | ≤ 70% | **4.39 GiB** | **ALL_PASS** |
+| **Cyber · Greedy Nospec** (`131K` arch) | **65.4 tok/s** | 65.4 tok/s | 119.9 tok/s | — | 10,232 MiB (**62.76%**) | **20.56%** | **12.10 GiB** | **ALL_PASS** |
+| **Cyber · DFlash2 Spec** (`4.714` acc) | **130.6 tok/s** | 130.6 tok/s | 130.3 tok/s | — | 10,232 MiB (**62.76%**) | **20.56%** | **12.10 GiB** | **64/64 0-DIFF** |
 
-## Paired Wave 109 3-Way Ablation (`BW_COLD_SCHED_LPT` × `BW_DECODE_PLE_OVERLAP`)
+---
 
-Back-to-back on identical warm machine state (`n=3` median / peak, `12T`, `BW_VRAM_CAP_MB=10850`, `BW_CONF_SPEC=1`, all `RELEASE_GATE: PASS`):
+## 2. Historical Milestones Across All 4 Eras (Commits #1 → #135)
 
-| Workload | `LPT=0, PLE=0` (Wave 108) | `LPT=1, PLE=0` | `LPT=1, PLE=1` (Wave 109) | Combined Delta |
-| :--- | :---: | :---: | :---: | :---: |
-| `RUST_1K` | `121.9` (`128.7` pk) | `133.9` (`143.3` pk, `+9.8%`) | **`132.5`** (`136.4` pk) | **`+8.7%`** |
-| `CODE_1K` | `137.3` (`142.5` pk) | `141.7` (`149.3` pk, `+3.2%`) | **`150.5`** (`157.0` pk) | **`+9.6%`** |
-| `CODE_EDIT_1K` | `124.5` (`166.8` pk) | `137.8` (`146.9` pk, `+10.7%`) | **`168.6`** (`171.6` pk) | **`+35.4%`** |
-| `VERBATIM_EDIT` | `179.8` (`228.4` pk) | `216.2` (`241.5` pk, `+20.2%`) | **`224.1`** (`251.0` pk) | **`+24.6%`** |
+### Era IV — LookAtMyQuant-14.7GB (`262,144` ctx / `32,768` gen)
+| Wave | Commit | Milestone | Key Metric | Receipt |
+| :---: | :---: | :--- | :--- | :--- |
+| W0–2 | `f20cace` | Hybrid GDDR7+UVA Python/Triton baseline | 44.78 tok/s dec @ 68.6% VRAM, 13.46 GiB RSS | `benchmarks/wave2_lamq_cuda_fwht.json` |
+| W3–6 | `2165384` | 70-SM tuned + hot-149 residency | 51.81 tok/s dec | `benchmarks/wave3_lamq_70sm_tuned.json` |
+| W16 | `51c89ee` | 1-sync shared grouper + BF16 dense prefill | **1,109.5 tok/s** @ 2K, **1,073.6** @ 32K | `benchmarks/wave16_1k_prefill_hunt.json` |
+| W17 | `9baeb68` | **64K NIAH Torture** | 1,034.8 pf, **100% recall** @ 32.7K, 25.39 dec | `benchmarks/wave17_64k_torture.json` |
+| W18 | `a481591` | **128K NIAH Torture** | 981.0 pf, **100% recall** @ 65.5K, 24.74 dec | `benchmarks/wave18_128k_torture.json` |
+| W19 | `183dba1` | **Full 256K (`262,144`) NIAH Torture** | **905.7 pf** (`289.3s`), **100% recall** @ 131K, 21.81 dec | `benchmarks/wave19_256k_torture.json` |
+| W20 | `481c30d` | Zero-VRAM adaptive swapper (Python) | 57.49 uncapped / 50.86 strict-cap dec | `benchmarks/wave20_decode_squeeze.json` |
+| W21 | `3a108c6` | Standalone zero-PyTorch native `sm_120a` | **85.43 tok/s** pure / 77.13 e2e @ 5.09 GiB RSS | `benchmarks/wave21_blackwell_lamq_native.json` |
+| **W22** | **`a39be93`** | **Unified `zako` (dual-stream + BF16 TC MoE)** | **87.77 pure (`91.02` peak) / 82.06 e2e, 352.4 pf** | `benchmarks/wave22_zako_unified.json` |
 
-## Historical Receipts (Progression)
+### Era III — Cyber `Q4_K_M` (`30.62 GiB`, `131,072` ctx / `16,384` gen)
+| Wave | Commit | Milestone | Key Metric | Receipt |
+| :---: | :---: | :--- | :--- | :--- |
+| W66 | `aea7914` | First strict-cap `O_DIRECT` + `0-DIFF` pass | 61.3 `RUST_1K` / 116.0 `VERBATIM_EDIT` | `benchmarks/wave66_*.json` |
+| W85–91 | `532b006` | Zero-NVMe @ `10,850 MiB` + 131K occupied | 6/6 needle PASS, 152.2 peak verbatim | `benchmarks/wave91_*.json` |
+| W99–101 | `89dfd99` | Per-layer CUDA graphs (`-920` launches) + `8P+4E` | 206.2 peak verbatim, 104.7 `CODE_1K` | `benchmarks/wave101_all_b_graphs_4row_n3.json` |
+| W102 | `d05c466` | DDD + Pragmatic refactor & fail-closed gate | Canonical eager/graph + sysfs topology | `benchmarks/wave102_ddd_refactor_n3.json` |
+| W108–109 | `c5de07c` | Confidence-gated `vt∈{4,6,8}` + LPT + PLE overlap | **252.3 peak** (`224.8` med) verbatim, **115.3** @ `112K→128K` | `benchmarks/wave109_lpt_ple_overlap_n3.json` |
+| W114–118 | `bf12923` | Dynamic 256-tok paged KV + multi-slot prefill | **228 tok/s** agg (`B=8`) @ 59.5% VRAM, **853 pf** | `benchmarks/wave117_multislot_stage_prefill.json` |
 
-- `benchmarks/wave108_occupied_sweep_128k.json` — Wave 108 131K occupied sweep (`6/6` needle PASS, `8K` `68.9` → `124K` `97.5`, `112K→16K` `116.7` dec).
-- `benchmarks/wave105_4row_m2_async_ple_n3.json` — Wave 105: canonical 4-row `MT∈{1,2}` + zero-barrier steal + async PLE (`VERBATIM_EDIT 190.4 / 216.9`, `RUST_1K 100.6`).
-- `benchmarks/wave101_all_b_graphs_4row_n3.json` — Wave 101: 100% per-layer CUDA graphs for `B ∈ {1,4,6,8}` + 4-row `M==1` Down (`VERBATIM_EDIT 197.4 / 215.3`, `RUST_1K 94.5`).
-- `benchmarks/wave97_zerocopy_cold_d2h_n3.json` — Wave 97: zero-copy `cudaHostAllocMapped` D2H/H2D (`RUST_1K 73.3`, `VERBATIM_EDIT 143.7`).
-- `benchmarks/wave91_occupied_sweep_vram10850.json` — Wave 91: initial 131K occupied-context sweep (`6/6` needle PASS, `112K→16K` at `60.3` dec).
-- `benchmarks/wave66_parity_odirect.json` — Wave 66: first triple-cap + 0-DIFF greedy parity milestone (`RUST_1K 61.3`, `VERBATIM_EDIT 116.0`).
+### Era I & II — `llama.cpp` SM 12.0 & `qwen4_fast` Frontier (Sub-10G Quants)
+| Wave | Commit | Milestone | Key Metric | Receipt |
+| :---: | :---: | :--- | :--- | :--- |
+| W1–15 | `a6b1ffe` | NVFP4/IQ2 MMQ + Native MTP + FlashHead | 270.62 tok/s (`Sub10G-MTP`), 64K NIAH PASS | `benchmarks/wave14_sub10g_270tps.json` |
+| W32–37 | `54998c4` | Zero-sync H2D ring + `y_q8_1` reg hoist (`rpb=4`) | 360.9 `CODE_EDIT_1K` / 555.5 verbatim | `benchmarks/wave32_37_baremetal_audit.json` |
+| W41–51 | `a66d4d4` | `qwen4_fast` SM 12.0 + 248K NIAH + adaptive copy | **424.5** `CODE_EDIT_1K`, **657.4** verbatim, **248K PASS** | `benchmarks/wave51_adaptive_spec_5trial_128k.json` |
 
-## Measurement Boundaries
+---
 
-1. **Single-machine workstation variance**: All runs execute on a live Windows/WSL2 host (RTX 5070 Ti + Core i7-14700F). WDDM background VRAM fluctuates by `~0.1–1.5 GiB`; `BW_VRAM_CAP_MB=10850` preserves headroom so global peak VRAM stays `<= 70%` (`9,684–11,367 MiB`).
-2. **Cold vs warm OS cache**: `n=3` suites report medians to dampen trial-1 page-in variance; `TOOL_CALLING` and `SUSTAINED_16K` are single-trial (`n=1`).
-3. **Prefill GPU util**: During dense 8K–124K prefill, GPU utilization legitimately approaches `98–99%`; the `<= 70%` mean GPU utilization cap applies to decode workloads.
+## 3. Falsified & Rejected Hypotheses Ledger
+
+Science requires recording what *failed*:
+- **8-warp SMEM `q8_1_reg` hoist (`8111f03`, Wave 43)**: Regressed `-2.7 tok/s` due to register pressure → reverted.
+- **L2 Persistence Arena + Streaming bypass (`b4d089c`, Wave 44)**: Net-flat (`423.7` vs `424.5 tok/s`) → reverted.
+- **Persistent-CTA MoE (`6ff6183`, Wave 49)**: Regressed `-10 tok/s` vs dynamic SM scheduling → reverted.
+- **Inter-layer `l+2` async prefetch (`6d3670f` → `6b7aca3`, Waves 87–89)**: PCIe contention hurt steady-state → reverted in favor of `10,850 MiB` static residency.
+- **Tree speculation & 4-width verify grid (`techniques/rejected-tree-spec-and-4width-verify-grid.md`)**: Overhead exceeded acceptance gains → rejected.
+- **2M-token DFlash2 Top-K Soft-KL Distillation (`270cc0f`, Wave 112)**: Regressed coding acceptance rate vs stock DFlash2 Q4_0 → rejected fail-closed (`techniques/rejected-dflash2-soft-kl-distillation.md`).

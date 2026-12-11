@@ -3,7 +3,7 @@ import threading
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "engines" / "blackwell_q4km" / "tools"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "engines" / "zako" / "tools"))
 import serve_q4km as srv
 
 

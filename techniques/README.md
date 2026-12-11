@@ -1,26 +1,17 @@
-# Qwen4-35B-A3B RTX 5070 Ti — Optimization Track Knowledge Base
+# Optimization Techniques Knowledge Base
 
-Markdown-first library of every major inference optimization technique tested across **Waves 1–118** on `Qwen4-35B-A3B-Cyber-Q4_K_M.gguf` (`RTX 5070 Ti 16GB sm_120a` + `Core i7-14700F 12T`, `<= 70%` VRAM, `<= 15 GiB` RAM, `0-DIFF` greedy parity) — recording both **kept wins** and **fail-closed dead ends** so developers and AI agents never waste GPU hours repeating failed experiments.
+Markdown-first technical deep-dives (searchable via `python3 scripts/techniques_db.py`) covering every accepted mechanism and every falsified hypothesis across the 135-commit `zako` journey.
 
-## Quick Search (SQLite FTS5)
+## Accepted Mechanisms
+- [`lamq_14_7gb_256k.md`](lamq_14_7gb_256k.md) — **LAMQ-14.7GB (`262K/32K`) & Unified `zako` Engine (Waves 0–22)**: Full 256K NIAH torture (`100%` recall), ditching PyTorch/Triton for zero-PyTorch `sm_120a` (`87.77 tok/s` pure / `91.02` peak, `4.34 GiB` RSS), dual-stream GDN/FA, and BF16 TC MoE prefill.
+- [`hybrid-cpu-gpu-moe-offload.md`](hybrid-cpu-gpu-moe-offload.md) — **Hybrid GDDR7 + 12T AVX-VNNI MoE Offload**: 4-row zero-spill `MT=1..4` Q4_K microkernels, zero-copy `cudaHostAllocMapped`, LPT work-stealing (`8P+4E`), and fused cold reduction.
+- [`dflash2-block-speculative-decoding.md`](dflash2-block-speculative-decoding.md) — **DFlash2 Block Speculative Decoding**: `Q4_0` drafter mega-graph, confidence-gated adaptive `vt ∈ {4, 6, 8}`, and strict `0-DIFF` greedy parity.
+- [`gdn-register-resident-recurrence.md`](gdn-register-resident-recurrence.md) — **Register-Resident Gated DeltaNet Recurrence**: Single-pass `sm_120a` recurrent state updates across all 30 GDN layers.
+- [`async-ple-embed-prefill-and-decode-overlap.md`](async-ple-embed-prefill-and-decode-overlap.md) — **Zero-Page-Cache `O_DIRECT` PLE & Embeddings**: Overlapping Layer-0 GPU compute with NVMe `O_DIRECT` fetches to stay under `15 GiB` host RAM.
+- [`idle-slab-prefill-staging-and-mru-cache.md`](idle-slab-prefill-staging-and-mru-cache.md) — **Idle-Slab Prefill Staging & MRU/LFU Expert Cache**: Reusing prefill staging buffers as a live hot-expert VRAM cache during decode.
+- [`multislot-cuda-graphs-and-paged-kv.md`](multislot-cuda-graphs-and-paged-kv.md) — **Multi-Slot CUDA Graphs & Dynamic 256-Tok Paged KV**: `228 tok/s` aggregate (`B=8`) at `59.5%` VRAM with guaranteed `131K/16K` per user.
 
-```bash
-python3 scripts/techniques_db.py build
-python3 scripts/techniques_db.py stats
-python3 scripts/techniques_db.py search "paged KV"
-python3 scripts/techniques_db.py search "speculative" --verdict rejected --json
-```
-
-## Index
-
-| ID | Verdict | Waves | Summary |
-| :--- | :--- | :--- | :--- |
-| [`hybrid-cpu-gpu-moe-offload`](hybrid-cpu-gpu-moe-offload.md) | **kept** | 1–75 | GDDR7 hot experts + 12T AVX-VNNI cold MoE (`BW_GPU_COLD_PCT=0`, `0-DIFF`) |
-| [`idle-slab-prefill-staging-and-mru-cache`](idle-slab-prefill-staging-and-mru-cache.md) | **kept** | 65, 77, 117 | Dual-purpose 332 MiB prefill H2D slab + decode MRU expert cache (`+2.19x` multi-slot prefill) |
-| [`dflash2-block-speculative-decoding`](dflash2-block-speculative-decoding.md) | **kept** | 50–109 | Lossless DFlash2 Q4 drafter + `ConfidenceVerifyPolicy {4,6,8}` (`252.3 tok/s` peak) |
-| [`async-ple-embed-prefill-and-decode-overlap`](async-ple-embed-prefill-and-decode-overlap.md) | **kept** | 65B, 109, 113 | On-demand embed + double-buffered async PLE prefill (`883 tok/s` @ 131K) |
-| [`multislot-cuda-graphs-and-paged-kv`](multislot-cuda-graphs-and-paged-kv.md) | **kept** | 62, 114–115b | 256-tok paged KV + uniform `131K`/`16K` reservation + multi-`B` LRU graphs (`225–248 tok/s`) |
-| [`gdn-register-resident-recurrence`](gdn-register-resident-recurrence.md) | **audited** | 1–118 | 512-CTA register-resident `128x128` GDN recurrence vs fused-norm occupancy audit |
-| [`rejected-dflash2-soft-kl-distillation`](rejected-dflash2-soft-kl-distillation.md) | **rejected** | 112 | 2M TRC2 + Soft-KL / hard-CE QAT lowered `val_loss` but degraded `E[acc]` |
-| [`rejected-tree-spec-and-4width-verify-grid`](rejected-tree-spec-and-4width-verify-grid.md) | **rejected** | 108, 111, 116 | Top-2 tree spec, 4-width `{2,4,6,8}` grid, and in-graph MoE masking (subsumed) |
-| [`rejected-host-ram-and-cold-gpu-pct-knobs`](rejected-host-ram-and-cold-gpu-pct-knobs.md) | **rejected** | 90–110 | `BW_GPU_COLD_PCT=20`, `BW_MAPPED_SYNC`, `BW_UVA_HUGEPAGE`, `M==3`, `_MM_HINT_NTA` |
+## Falsified & Rejected Hypotheses
+- [`rejected-dflash2-soft-kl-distillation.md`](rejected-dflash2-soft-kl-distillation.md) — **2M-Token DFlash2 Top-K Soft-KL Distillation (Wave 112)**: Failed live coding acceptance gate → rejected fail-closed.
+- [`rejected-host-ram-and-cold-gpu-pct-knobs.md`](rejected-host-ram-and-cold-gpu-pct-knobs.md) — **Static Host-RAM & Cold-GPU Split Knobs**: Inferior to dynamic residency + DDR5 roofline scheduling.
+- [`rejected-tree-spec-and-4width-verify-grid.md`](rejected-tree-spec-and-4width-verify-grid.md) — **Tree Speculation & 4-Width Verify Grid**: Verification overhead outweighed acceptance gains.

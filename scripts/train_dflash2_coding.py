@@ -4,7 +4,7 @@
 Single canonical implementation of:
   1. Q4IQCodec: binary reader/writer for Q4IQ v1 files + vectorized Q4_0 / Q8_0 codecs.
   2. q4_0_ste: exact bit-matched GPU Straight-Through Estimator for GGML Q4_0.
-  3. DFlash2Model: exact 5-layer PyTorch implementation matching engines/blackwell_q4km.
+  3. DFlash2Model: exact 5-layer PyTorch implementation matching engines/zako.
   4. TRC1/TRC2 trace loader + teacher-argmax parity gate + Top-K Soft-KL distillation.
 """
 import argparse

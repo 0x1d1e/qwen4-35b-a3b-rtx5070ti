@@ -1,62 +1,125 @@
-# Qwen4-35B-A3B-Cyber (`Q4_K_M`) on RTX 5070 Ti
+<div align="center">
 
-A single-model Blackwell (`sm_120a`) + Intel AVX-VNNI hybrid inference engine for [`sergiogmn/Qwen4-35B-A3B-Cyber-GGUF`](https://huggingface.co/sergiogmn/Qwen4-35B-A3B-Cyber-GGUF) (`Q4_K_M`, 30.62 GiB) running inside **<= 70% VRAM**, **<= 15 GiB host RAM**, and **<= 12 CPU cores** on a Windows/WSL2 workstation (RTX 5070 Ti 16 GB + Core i7-14700F).
+# `zako`
 
-At Wave 109 (`c5de07c`), it reaches **252.3 tok/s peak** (`224.8` median) on verbatim code edits, **132.7–155.7 tok/s** median (**134.1–183.0** peak, `39.1–45.2 step/s`) on 1K coding/editing, **112.6 tok/s** on tool calling (`5/5` schema + execution gate), **135.7 tok/s** on 4K reasoning, and **87.9–115.3 tok/s** decode across **8K–128K occupied context** (`6/6` needle recall)—all at **0-DIFF greedy parity** under a fail-closed release gate.
+### Unified Native Blackwell (`sm_120a`) + AVX-VNNI Inference Engine for Qwen4-35B-A3B
 
-## Hard Contract
+**Zero PyTorch. Zero `llama.cpp`. One C++/CUDA binary for both `LookAtMyQuant-14.7GB` (262K) and `Cyber Q4_K_M` (131K) — strictly inside ≤ 70% VRAM, ≤ 70% GPU util, ≤ 15 GiB RAM, and ≤ 12 CPU cores.**
 
-| Constraint | Value | Enforcement |
-| :--- | :--- | :--- |
-| Model | `Qwen4-35B-A3B-Cyber-Q4_K_M.gguf` (`32,891,809,632` B) | Single quant; no lower-bit fallback |
-| Context / Max Gen | `131,072` / `16,384` tokens | Frozen across all runs |
-| Peak VRAM | `<= 70%` (`<= 11,412 MiB` of `16,303 MiB` global) | 50 ms `nvidia-smi` polling; `BW_VRAM_CAP_MB=10850` |
-| Mean GPU Util | `<= 70%` (decode) | 50 ms continuous polling |
-| Host RAM | `<= 15 GiB` (`<= 15,360 MiB`) | Process tree + page-cache delta; `BW_RAM_CAP_MB=15360` |
-| CPU Cores | `<= 12` physical cores (sysfs-discovered, affinity-verified) | `BW_CPU_THREADS=12` |
-| Fidelity & Gate | 0-DIFF greedy parity (`nospec` vs `dflash2`) | `BW_GPU_COLD_PCT=0`, `5/5` tool-calling gate, fail-closed `RELEASE_GATE` |
+<p>
+  <img src="https://img.shields.io/badge/CUDA-sm__120a_Blackwell-76B900?style=flat-square&logo=nvidia&logoColor=white" alt="CUDA sm_120a"/>
+  <img src="https://img.shields.io/badge/Runtime-Zero_PyTorch_C%2B%2B17-00599C?style=flat-square&logo=cplusplus&logoColor=white" alt="Zero PyTorch C++17"/>
+  <img src="https://img.shields.io/badge/VRAM_Cap-%E2%89%A4_70%25_(11.14_GiB)-1F6F78?style=flat-square" alt="VRAM Cap 70%"/>
+  <img src="https://img.shields.io/badge/Parity-0--DIFF_Greedy-C84B31?style=flat-square" alt="0-DIFF Parity"/>
+  <img src="https://img.shields.io/badge/Context-131K_%7C_262K_NIAH_PASS-C58B2A?style=flat-square" alt="262K NIAH PASS"/>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-4A5568?style=flat-square" alt="License"/></a>
+</p>
 
-## Results (Wave 109 vs Matched 12-Thread `llama.cpp`)
+<p>
+  <a href="docs/report.md"><strong>Read the Research Essay (Distill / Goodfire Style)</strong></a> ·
+  <a href="docs/architecture.md">Architecture (DDD)</a> ·
+  <a href="docs/evidence.md">Evidence Ledger</a> ·
+  <a href="docs/reproduce.md">Reproduce</a> ·
+  <a href="techniques/README.md">Techniques KB</a>
+</p>
 
-All runs use identical prompts, `temperature=0, top_k=1`, 12 CPU threads, and 50 ms global `nvidia-smi` polling. Receipts: [`wave109_lpt_ple_overlap_n3.json`](benchmarks/wave109_lpt_ple_overlap_n3.json), [`wave63_llama_matched.json`](benchmarks/wave63_llama_matched.json).
+</div>
 
-| Workload | `llama-server-sm120` (12T, 75.8% VRAM) | `blackwell_q4km` Wave 109 (12T, 59.4% VRAM) | Speedup | Peak / Step Rate |
-| :--- | :---: | :---: | :---: | :---: |
-| `VERBATIM_EDIT` (893 tok, n=3) | 42.6 tok/s | **224.8 tok/s** | **5.28×** | **252.3 tok/s** (`30.2 step/s`, `acc 7.45`) |
-| `CODE_EDIT_1K` (1,024 tok, n=3) | 42.2 tok/s | **155.7 tok/s** | **3.69×** | **183.0 tok/s** (`39.1 step/s`, `acc 3.98`) |
-| `CODE_1K` (1,024 tok, n=3) | 42.1 tok/s | **140.5 tok/s** | **3.34×** | **150.1 tok/s** (`45.2 step/s`, `acc 3.11`) |
-| `RUST_1K` (1,024 tok, n=3) | 41.6 tok/s | **132.7 tok/s** | **3.19×** | 134.1 tok/s (`43.1 step/s`, `256/256` 0-DIFF) |
-| `TOOL_CALLING` (5/5 gate) | 42.7 tok/s | **112.6 tok/s** | **2.64×** | `5/5 PASS`, `411/411` 0-DIFF |
-| `CYBER_AUDIT_1K` (1,024 tok, n=3) | — | **121.7 tok/s** | — | 127.3 tok/s (`42.7 step/s`, `acc 2.85`) |
-| `REASONING_4K` (4,096 tok) | — | **135.7 tok/s** | — | `41.0 step/s`, `acc 3.31` |
-| `SUSTAINED_16K` (5,627 tok) | — | **120.2 tok/s** | — | `39.4 step/s`, `acc 3.05`, `362.3 MB` SSD |
+<p align="center">
+  <img src="assets/hero-journey.svg" alt="zako 135-commit performance frontier across Cyber Q4_K_M and LookAtMyQuant-14.7GB" width="100%"/>
+</p>
 
-- **Caps (Wave 109)**: Peak VRAM **9,684 MiB (59.4%)**, Peak RAM **13.13 GiB (13,444.6 MiB)**, Mean GPU **51.2%–65.6%**, `RELEASE_GATE: PASS`.
-- **131K Occupied Context Sweep** ([`wave109_occupied_sweep_128k.json`](benchmarks/wave109_occupied_sweep_128k.json)): **6/6 needle PASS** (`8K`–`124K` at **890.9–900.1 tok/s** prefill / **87.9–109.0 tok/s** decode; `112K→128K` (`114,688 → 128,060` ctx) at **898.2 tok/s** prefill / **115.3 tok/s** sustained decode over `13,372` tokens; **59.4% VRAM**, **13.20 GiB RAM**, `RELEASE_GATE: PASS`).
+---
+
+## Performance at a Glance
+
+Measured on a single **NVIDIA RTX 5070 Ti** (`16,303 MiB`, `SM 12.0`, `70 SMs`) + **Intel Core i7-14700F** (`≤ 12` cores) under Windows/WSL2 with live `nvidia-smi` polling. Every number maps to an immutable JSON receipt in [`benchmarks/`](benchmarks/).
+
+| Model Track | Context / Gen | Decode | Prefill | NVML VRAM (`≤70%`) | GPU Util (`≤70%`) | Host RSS (`≤15G`) | Gate |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **[`LookAtMyQuant-14.7GB`](docs/evidence.md)** (`zako-lamq`) | **262,144** / 32,768 | **87.77 tok/s** pure (**91.02** peak) · 82.06 e2e | **352.4 tok/s** (2K) · **905.7** (256K NIAH) | **67.23%** (`10,960 MiB`) | **51.39%** | **4.34 GiB** | **ALL_PASS** |
+| **[`Cyber Q4_K_M`](docs/evidence.md)** (`zako-cyber`, 30.62 GiB) | **131,072** / 16,384 | **252.3** peak (`224.8` med) verbatim · **130.6** DFlash2 · **65.4** nospec | **853 tok/s** multi-slot · **115.3** dec @ `112K→128K` | **62.76–69.5%** | **20.56–65%** | **12.10 GiB** | **ALL_PASS (0-DIFF)** |
+| **Multi-User Batch (`B=8`, Paged KV)** | 131K / 16K per user | **228 tok/s** aggregate | **839–853 tok/s** (`2.19×`) | **59.5%** | ≤ 70% | ≤ 15.0 GiB | **ALL_PASS (0-DIFF)** |
+
+---
 
 ## Quickstart
 
+`zako` requires only `g++`, `nvcc` (`sm_120a`), and `libcublas`—**zero PyTorch, zero Triton, zero external engine submodules**.
+
 ```bash
-# Build specialized Blackwell sm_120a + AVX-VNNI engine
-make -C engines/blackwell_q4km
+# 1. Build unified dispatcher + both native sm_120a backends (~43s)
+make -C engines/zako -j3
 
-# Run C++ contract tests and Python test suite (17 tests)
-g++ -std=c++17 -O2 -Wall -Wextra tests/test_contracts.cpp -o /tmp/test_contracts && /tmp/test_contracts && rm -f /tmp/test_contracts
-/opt/miniforge/envs/torch/bin/python3 -m unittest discover -s tests -v
+# 2a. Run LookAtMyQuant-14.7GB (auto-detected via manifest.json, 262K architecture)
+./engines/zako/zako \
+  --model models/Qwen4-35B-A3B-LookAtMyQuant-14.7GB \
+  --max-tokens 256 --max-seq 4096
 
-# Launch OpenAI-compatible HTTP/SSE server (<=70% VRAM, <=15 GiB RAM, 12 cores)
-bash scripts/launch.sh
+# 2b. Run Cyber Q4_K_M + DFlash2 (auto-detects .q4iq, sibling .gguf PLE & expert profile)
+BW_VRAM_CAP_MB=11412 BW_CPU_THREADS=12 ./engines/zako/zako \
+  --model models/Qwen4-35B-A3B-Cyber-Q4_K_M/cyber_q4km.q4iq \
+  --dflash models/DFlash2/dflash2_q4.q4iq \
+  --mode df --max-tokens 128
 
-# Run Protocol v2.1 benchmark + fail-closed 0-DIFF parity & release gate
-/opt/miniforge/envs/torch/bin/python3 scripts/bench_protocol_v2.py \
-  --backend blackwell --mode dflash2 --vram-cap-mb 10850 --ram-cap-mb 15360 \
-  --cpu-threads 12 --trials 3 --out benchmarks/run.json
+# 3. Serve either model over OpenAI-compatible HTTP (/v1/chat/completions)
+python3 engines/zako/tools/serve_zako.py \
+  --model models/Qwen4-35B-A3B-LookAtMyQuant-14.7GB --port 8000
 ```
 
-## Documentation
+---
 
-- [**Research Report**](docs/report.md) — Architecture, bottleneck shifts across Waves 66–109, DDD contracts, kernel mechanics, and negative results.
-- [**Evidence Ledger**](docs/evidence.md) — Receipt-backed metrics, parity logs, paired ablations, and measurement boundaries.
-- [**Benchmark Protocol**](docs/benchmark-protocol.md) — Frozen caps, polling methodology, and fail-closed release gates.
-- [**Reproduce**](docs/reproduce.md) — Model pins, build flags, unit tests, server launch, and matched `llama.cpp` comparison.
-- [**Roadmap**](docs/roadmap.md) — Memory placement map, completed waves, rejected hypotheses, and open directions.
+## Architecture
+
+`zako` places dense weights and hot experts in GDDR7, streams cold experts across pinned host UVA / 12-thread (`8P+4E`) AVX-VNNI microkernels, and serves the `10.73 GiB` PLE N-gram table via zero-page-cache `O_DIRECT` NVMe I/O overlapped with GPU execution.
+
+<p align="center">
+  <img src="assets/memory-architecture.svg" alt="Unified zako three-tier memory and execution topology" width="100%"/>
+</p>
+
+### Repository Layout (Domain-Driven Design)
+
+```text
+engines/zako/                  # Bounded Context 1: Unified Native sm_120a Runtime
+├── csrc/zako_main.cpp         #   Auto-detecting CLI dispatcher (manifest.json vs .q4iq)
+├── csrc/lamq/                 #   zako-lamq: RTR3/4 + LM5/8 + dual-stream GDN/FA + BF16 TC MoE
+├── csrc/cyber/                #   zako-cyber: Q4_K_M + 12T AVX-VNNI + DFlash2 + paged KV
+├── tools/                     #   serve_zako.py (unified OpenAI HTTP), serve_q4km.py, pack_q4km.py
+└── Makefile                   #   Single-command build (zako, zako-lamq, zako-cyber)
+docs/                          # Bounded Context 2: Distill/Goodfire Research Documentation
+├── report.md                  #   Full 135-commit research essay (Commit #1 → Wave 22)
+├── architecture.md            #   DDD bounded contexts, memory placement, fail-closed contracts
+├── evidence.md                #   Immutable receipt-backed ledger + falsified hypotheses
+├── benchmark-protocol.md      #   Hard-cap enforcement & NVML/RAM telemetry protocol
+├── reproduce.md               #   Step-by-step build, test, and benchmark reproduction
+└── roadmap.md                 #   Post-Wave 22 open frontiers
+techniques/                    # Bounded Context 3: Accepted & Rejected Mechanism Deep-Dives
+benchmarks/                    # Bounded Context 4: Immutable JSON Receipts (Waves 0–118 & 0–22)
+scripts/ & tests/              # Bounded Context 5: Fail-Closed Verification & SVG Generation
+```
+
+---
+
+## The 135-Commit Journey (Commit #1 → HEAD)
+
+| Era | Commits | Focus | Breakthroughs & Verified Ceiling |
+| :---: | :---: | :--- | :--- |
+| **I** | `6e4b096` → `54998c4` | `llama.cpp` SM 12.0 & Sub-10G | NVFP4/IQ2 MMQ, Basalt 40K draft-vocab, DFlash2 `attn_mix.cur` (+73 tok/s), `splits=1` host PLE → **360.9** `CODE_EDIT_1K` / **555.5** verbatim |
+| **II** | `9f8fd46` → `f514c56` | `qwen4_fast` & Falsification | Missing `IQ1_S` 0-diff kernel, **424.5** `CODE_EDIT_1K`, **657.4** adaptive copy, **248K NIAH PASS** (`11.44 GiB`); falsified `q8_1_reg`, L2 arena, persistent CTA |
+| **III** | `b40f370` → `bf12923` | **Cyber `Q4_K_M` (`131K`)** | Standalone Blackwell + 12T `8P+4E` AVX-VNNI hybrid, `O_DIRECT` PLE, per-layer CUDA graphs (`-920` launches), LPT pipelining, dynamic 256-tok paged KV → **252.3** peak verbatim, **115.3** @ `112K→128K`, **228** agg (`B=8`) |
+| **IV** | `259b4bc` → `a39be93` | **LAMQ (`262K`) & `zako`** | Full **256K (`262,144`) NIAH PASS (`100%` @ 131K depth, 905.7 pf)** → ditched PyTorch for zero-PyTorch native `zako` → **87.77 tok/s** pure (**91.02** peak, **4.34 GiB** RSS) + unified dual-model CLI |
+
+<p align="center">
+  <img src="assets/occupied-context.svg" alt="Long-context scaling and 100% NIAH recall across Cyber 8K-128K and LAMQ 2K-256K" width="100%"/>
+</p>
+
+---
+
+## Documentation Index
+
+- **[Research Essay (`docs/report.md`)](docs/report.md)** — Complete Distill.pub / GoodfireAI-style narrative from Commit #1 (`6e4b096`) through Wave 22 (`a39be93`), explaining every physical bottleneck, mechanism, and falsified hypothesis.
+- **[Architecture (`docs/architecture.md`)](docs/architecture.md)** — Bounded contexts, three-tier memory topology, dual-stream CUDA Graph design, and fail-closed contracts.
+- **[Evidence Ledger (`docs/evidence.md`)](docs/evidence.md)** — Every claim linked to its immutable JSON receipt in `benchmarks/`, plus the rejected-hypotheses ledger.
+- **[Benchmark Protocol (`docs/benchmark-protocol.md`)](docs/benchmark-protocol.md)** — Hard-cap definitions (`≤70%` VRAM, `≤70%` GPU util, `≤15 GiB` RAM, `≤12` cores, `0-DIFF`), WSL2 NVML offset, and verification commands.
+- **[Reproduction Guide (`docs/reproduce.md`)](docs/reproduce.md)** — Build, test, CLI, HTTP server, and SVG figure regeneration.
+- **[Techniques KB (`techniques/README.md`)](techniques/README.md)** — 10 focused deep-dives (7 accepted mechanisms, 3 fail-closed rejections).

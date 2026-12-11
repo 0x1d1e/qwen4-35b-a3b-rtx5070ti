@@ -4,7 +4,7 @@
 #include <cstdio>
 #include <cstring>
 #include <vector>
-#include "../engines/blackwell_q4km/csrc/cpu_cold_moe.hpp"
+#include "../engines/zako/csrc/cyber/cpu_cold_moe.hpp"
 using namespace q4iq;
 
 static uint16_t f32_to_fp16(float f) {

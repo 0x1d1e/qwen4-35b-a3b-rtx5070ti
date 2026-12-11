@@ -62,8 +62,8 @@ WORKLOADS = {
     "TOOL_CALLING": ("tool", 512, False,
         "You have tools: read_file(path), run_cmd(cmd, timeout_s), patch_file(path, diff). "
         "Respond ONLY with a valid JSON object {\"tool_calls\": [{\"name\": ..., \"arguments\": {...}}]} "
-        "containing exactly 3 tool calls: (1) read_file on `engines/blackwell_q4km/csrc/engine_iq.cu`, "
-        "(2) run_cmd running `pytest -q` with timeout_s 60, and (3) patch_file on `engines/blackwell_q4km/csrc/engine_iq.cu` "
+        "containing exactly 3 tool calls: (1) read_file on `engines/zako/csrc/cyber/engine_iq.cu`, "
+        "(2) run_cmd running `pytest -q` with timeout_s 60, and (3) patch_file on `engines/zako/csrc/cyber/engine_iq.cu` "
         "adding a unified diff bounds check."),
     "SUSTAINED_16K": ("longgen", 16384, False,
         "Write an exhaustive, publication-grade systems engineering specification and complete Rust + CUDA implementation "
@@ -342,7 +342,7 @@ def evaluate_tool_calling_gate(text: str):
         # Safe read-only execution validation against the real repository
         target_p = Path(ROOT) / rf["path"] if rf_ok else None
         if target_p and not target_p.exists():
-            alt = Path(ROOT) / "engines/blackwell_q4km/csrc/engine_iq.cu"
+            alt = Path(ROOT) / "engines/zako/csrc/cyber/engine_iq.cu"
             target_p = alt if alt.exists() else target_p
         read_exec_ok = bool(target_p and target_p.exists() and target_p.stat().st_size > 0)
         try:
@@ -378,7 +378,7 @@ def run_agentic_real_bw(proc, tok, mode: str, mon: GpuMonitor):
     ops_log = []
 
     # Turn 1: real grep of cap enforcement in repo
-    op1 = run_repo_op("grep -n 'BW_VRAM_CAP_MB\\|BW_CPU_THREADS' scripts/common.sh scripts/launch.sh engines/blackwell_q4km/csrc/engine_iq.cu | head -n 20")
+    op1 = run_repo_op("grep -n 'BW_VRAM_CAP_MB\\|BW_CPU_THREADS' scripts/common.sh scripts/launch.sh engines/zako/csrc/cyber/engine_iq.cu | head -n 20")
     ops_log.append({"turn": 1, "cmd": op1["cmd"], "exit_code": op1["exit_code"], "stdout_bytes": op1["stdout_bytes"]})
     t1_prompt = (
         f"Real repo grep output (exit {op1['exit_code']}):\n```\n{op1['snippet']}\n```\n"
@@ -394,7 +394,7 @@ def run_agentic_real_bw(proc, tok, mode: str, mon: GpuMonitor):
     )
 
     # Turn 3: real py_compile + launch.sh --help
-    op3 = run_repo_op("/opt/miniforge/envs/ocr/bin/python3.12 -m py_compile engines/blackwell_q4km/tools/serve_q4km.py && bash scripts/launch.sh --help | head -n 12")
+    op3 = run_repo_op("/opt/miniforge/envs/ocr/bin/python3.12 -m py_compile engines/zako/tools/serve_q4km.py && bash scripts/launch.sh --help | head -n 12")
     ops_log.append({"turn": 3, "cmd": op3["cmd"], "exit_code": op3["exit_code"], "stdout_bytes": op3["stdout_bytes"]})
     t3_prompt = (
         f"Real verification command output (exit {op3['exit_code']}):\n```\n{op3['snippet']}\n```\n"
@@ -721,11 +721,11 @@ def main():
         env["BW_GPU_COLD_PCT"] = env.get("BW_GPU_COLD_PCT", "0")
         env["LD_LIBRARY_PATH"] = f"/usr/local/cuda/lib64:/usr/lib/wsl/lib:{env.get('LD_LIBRARY_PATH', '')}"
         cmd = [
-            f"{ROOT}/engines/blackwell_q4km/blackwell_q4km",
+            f"{ROOT}/engines/zako/zako",
             "--model", f"{ROOT}/models/Qwen4-35B-A3B-Cyber-Q4_K_M/cyber_q4km.q4iq",
             "--ple-gguf", f"{ROOT}/models/Qwen4-35B-A3B-Cyber-Q4_K_M/Qwen4-35B-A3B-Cyber-Q4_K_M.gguf",
             "--dflash", args.dflash,
-            "--expert-profile", f"{ROOT}/engines/blackwell_q4km/profiles/expert_profile_q4ep.bin",
+            "--expert-profile", f"{ROOT}/engines/zako/profiles/expert_profile_q4ep.bin",
             "--max-seq", "131072", "--kv", "int4", "--serve-stdin",
         ]
         errf = tempfile.NamedTemporaryFile(mode="w+", prefix="bw_err_", suffix=".log", delete=False)

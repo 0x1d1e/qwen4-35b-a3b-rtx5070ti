@@ -86,11 +86,11 @@ def start_engine(dump_path: str | None = None):
     env["BW_GPU_COLD_PCT"] = "0"
     env["LD_LIBRARY_PATH"] = f"/usr/local/cuda/lib64:/usr/lib/wsl/lib:{env.get('LD_LIBRARY_PATH', '')}"
     cmd = [
-        f"{ROOT}/engines/blackwell_q4km/blackwell_q4km",
+        f"{ROOT}/engines/zako/zako",
         "--model", f"{ROOT}/models/Qwen4-35B-A3B-Cyber-Q4_K_M/cyber_q4km.q4iq",
         "--ple-gguf", f"{ROOT}/models/Qwen4-35B-A3B-Cyber-Q4_K_M/Qwen4-35B-A3B-Cyber-Q4_K_M.gguf",
         "--dflash", f"{ROOT}/models/DFlash2/dflash2_q4.q4iq",
-        "--expert-profile", f"{ROOT}/engines/blackwell_q4km/profiles/expert_profile_q4ep.bin",
+        "--expert-profile", f"{ROOT}/engines/zako/profiles/expert_profile_q4ep.bin",
         "--max-seq", "131072", "--kv", "int4", "--serve-stdin",
     ]
     if dump_path:
@@ -139,12 +139,12 @@ def main():
 
     # Add ~80K tokens of real multi-language code from repo (strictly excluding bench_protocol_v2.py!)
     code_candidates = [
-        "engines/blackwell_q4km/csrc/cpu_cold_moe.hpp",
-        "engines/blackwell_q4km/csrc/engine_contracts.hpp",
-        "engines/blackwell_q4km/csrc/model_format_iq.hpp",
-        "engines/blackwell_q4km/csrc/engine_iq.cu",
-        "engines/blackwell_q4km/csrc/kernels_iq_sm86.cuh",
-        "engines/blackwell_q4km/tools/serve_q4km.py",
+        "engines/zako/csrc/cyber/cpu_cold_moe.hpp",
+        "engines/zako/csrc/cyber/engine_contracts.hpp",
+        "engines/zako/csrc/cyber/model_format_iq.hpp",
+        "engines/zako/csrc/cyber/engine_iq.cu",
+        "engines/zako/csrc/cyber/kernels_iq_sm86.cuh",
+        "engines/zako/tools/serve_q4km.py",
         "scripts/train_dflash2_coding.py",
         "tests/test_cold_moe.cpp",
         "tests/test_contracts.cpp",

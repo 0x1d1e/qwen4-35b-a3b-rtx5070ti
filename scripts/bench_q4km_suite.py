@@ -155,20 +155,20 @@ def main():
     ap.add_argument("--kv-mode", choices=["int8", "int4", "bf16"], default="int4")
     ap.add_argument("--mode", default="dflash2")
     ap.add_argument("--suite", choices=["quick", "occupied", "full16k", "all"], default="all")
-    ap.add_argument("--profile", default=f"{ROOT}/engines/blackwell_q4km/profiles/expert_profile_q4ep.bin")
+    ap.add_argument("--profile", default=f"{ROOT}/engines/zako/profiles/expert_profile_q4ep.bin")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
 
     tok = load_tokenizer()
     bin_path = (
-        f"{ROOT}/engines/blackwell_q4km/blackwell_q4km"
+        f"{ROOT}/engines/zako/zako"
         if args.engine == "blackwell_q4km"
         else f"{ROOT}/engines/baselines/qwen4_fast_stock/qwen4_fast_iq"
     )
     env = os.environ.copy()
     env["LD_LIBRARY_PATH"] = f"/usr/local/cuda/lib64:/usr/lib/wsl/lib:{env.get('LD_LIBRARY_PATH', '')}"
 
-    prof = args.profile if os.path.exists(args.profile) else f"{ROOT}/engines/blackwell_q4km/profiles/expert_profile_q4ep.bin"
+    prof = args.profile if os.path.exists(args.profile) else f"{ROOT}/engines/zako/profiles/expert_profile_q4ep.bin"
     cmd_base = [
         bin_path,
         "--model", f"{ROOT}/models/Qwen4-35B-A3B-Cyber-Q4_K_M/cyber_q4km.q4iq",
